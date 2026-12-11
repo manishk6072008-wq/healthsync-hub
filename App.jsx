@@ -1,1492 +1,428 @@
-
-import { useEffect, useMemo, useState } from 'react'
-import { supabase } from './supabase'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
+import { rgbToLab, deltaE2000, rgbDistance, luminance } from './colourScience'
 
-const RADIUS_METRES = 20000
+const DB_NAME = 'ChromaScanDatabase'
+const DB_VERSION = 1
+const STORE = 'analysisRecords'
+const LEGACY_KEY = 'chromascan_educational_history'
+const API_URL = 'http://127.0.0.1:8000'
 
-function distanceBetween(lat1, lon1, lat2, lon2) {
-  const rad = value => value * Math.PI / 180
-  const earthRadius = 6371000
-
-  const dLat = rad(lat2 - lat1)
-  const dLon = rad(lon2 - lon1)
-
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(rad(lat1)) *
-    Math.cos(rad(lat2)) *
-    Math.sin(dLon / 2) ** 2
-
-  return earthRadius * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
+function openDB() {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, DB_VERSION)
+    request.onupgradeneeded = () => {
+      const db = request.result
+      if (!db.objectStoreNames.contains(STORE)) db.createObjectStore(STORE, { keyPath: 'id' })
+    }
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error)
+  })
+}
+async function dbAll() {
+  const db = await openDB()
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readonly')
+    const req = tx.objectStore(STORE).getAll()
+    req.onsuccess = () => resolve(req.result || [])
+    req.onerror = () => reject(req.error)
+  })
+}
+async function dbPut(record) {
+  const db = await openDB()
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite')
+    tx.objectStore(STORE).put(record)
+    tx.oncomplete = () => resolve(record)
+    tx.onerror = () => reject(tx.error)
+  })
+}
+async function dbDelete(id) {
+  const db = await openDB()
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite')
+    tx.objectStore(STORE).delete(id)
+    tx.oncomplete = resolve
+    tx.onerror = () => reject(tx.error)
+  })
+}
+async function migrateLegacy() {
+  const legacy = localStorage.getItem(LEGACY_KEY)
+  if (!legacy) return
+  try {
+    const rows = JSON.parse(legacy)
+    if (Array.isArray(rows)) {
+      const existing = await dbAll()
+      const ids = new Set(existing.map(x => x.id))
+      for (const row of rows) if (row?.id && !ids.has(row.id)) await dbPut(row)
+    }
+  } catch (e) { console.warn('Legacy history migration skipped:', e) }
+}
+async function sha256(value) {
+  const bytes = new TextEncoder().encode(value)
+  const digest = await crypto.subtle.digest('SHA-256', bytes)
+  return [...new Uint8Array(digest)].map(x => x.toString(16).padStart(2, '0')).join('')
+}
+function dataUrlFromFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(reader.result)
+    reader.onerror = reject
+    reader.readAsDataURL(file)
+  })
+}
+function loadImage(src) {
+  return new Promise((resolve, reject) => {
+    const image = new Image()
+    image.onload = () => resolve(image)
+    image.onerror = reject
+    image.src = src
+  })
+}
+function formatBytes(bytes = 0) {
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`
+}
+function averagePixels(imageData) {
+  const d = imageData.data
+  let r = 0, g = 0, b = 0, count = 0
+  for (let i = 0; i < d.length; i += 4) {
+    if (d[i + 3] < 10) continue
+    r += d[i]; g += d[i + 1]; b += d[i + 2]; count++
+  }
+  if (!count) throw new Error('No readable pixels found in the selected region.')
+  return { red: Math.round(r / count), green: Math.round(g / count), blue: Math.round(b / count) }
+}
+function rgbHex({ red, green, blue }) {
+  return `#${[red, green, blue].map(v => v.toString(16).padStart(2, '0')).join('').toUpperCase()}`
 }
 
-function money(value) {
-  return `₹${Number(value || 0).toFixed(2)}`
-}
-
-function App() {
-  const [session, setSession] = useState(null)
-  const [profile, setProfile] = useState(null)
-  const [loading, setLoading] = useState(true)
+export default function App() {
+  const [records, setRecords] = useState([])
+  const [tab, setTab] = useState('Dashboard')
+  const [imageSrc, setImageSrc] = useState('')
+  const [imageFile, setImageFile] = useState(null)
+  const [analysis, setAnalysis] = useState(null)
+  const [calibration, setCalibration] = useState(null)
+  const [cameraOn, setCameraOn] = useState(false)
+  const [online, setOnline] = useState(navigator.onLine)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
+  const [search, setSearch] = useState('')
+  const [dateFrom, setDateFrom] = useState('')
+  const [dateTo, setDateTo] = useState('')
+  const [compareA, setCompareA] = useState('')
+  const [compareB, setCompareB] = useState('')
+  const [roi, setRoi] = useState({ x: 0, y: 0, width: 100, height: 100 })
+  const [sampleName, setSampleName] = useState('')
+  const [sampleType, setSampleType] = useState('Educational image')
+  const [notes, setNotes] = useState('')
+  const [verificationId, setVerificationId] = useState('')
+  const videoRef = useRef(null)
+  const streamRef = useRef(null)
+  const fileInputRef = useRef(null)
 
-  const [mode, setMode] = useState('login')
-  const [accountType, setAccountType] = useState('customer')
-  const [fullName, setFullName] = useState('')
-  const [email, setEmail] = useState('')
-  const [password, setPassword] = useState('')
+  const refresh = useCallback(async () => {
+    await migrateLegacy()
+    setRecords(await dbAll())
+  }, [])
 
-  const [activePage, setActivePage] = useState('Dashboard')
-
-  const [organizations, setOrganizations] = useState([])
-  const [myOrganizations, setMyOrganizations] = useState([])
-  const [doctors, setDoctors] = useState([])
-  const [medicines, setMedicines] = useState([])
-  const [appointments, setAppointments] = useState([])
-
-  const [organizationName, setOrganizationName] = useState('')
-  const [organizationAddress, setOrganizationAddress] = useState('')
-  const [organizationCity, setOrganizationCity] = useState('Bengaluru')
-  const [organizationPhone, setOrganizationPhone] = useState('')
-
-  const [medicineSearch, setMedicineSearch] = useState('')
-  const [medicineName, setMedicineName] = useState('')
-  const [medicineDescription, setMedicineDescription] = useState('')
-  const [medicinePrice, setMedicinePrice] = useState('')
-  const [medicineStock, setMedicineStock] = useState('')
-
-  const [doctorName, setDoctorName] = useState('')
-  const [doctorSpecialty, setDoctorSpecialty] = useState('')
-  const [doctorQualifications, setDoctorQualifications] = useState('')
-  const [doctorFee, setDoctorFee] = useState('')
-
-  const [appointmentHospital, setAppointmentHospital] = useState('')
-  const [appointmentDoctor, setAppointmentDoctor] = useState('')
-  const [appointmentDate, setAppointmentDate] = useState('')
-  const [appointmentReason, setAppointmentReason] = useState('')
-
-  const [location, setLocation] = useState(null)
-  const [nearbyHospitals, setNearbyHospitals] = useState([])
-  const [locationLoading, setLocationLoading] = useState(false)
-  const [locationMessage, setLocationMessage] = useState('')
-
-  const [doctorSearch, setDoctorSearch] = useState('')
-  const [hospitalSearch, setHospitalSearch] = useState('')
-
+  useEffect(() => { refresh().catch(e => setError(e.message)) }, [refresh])
   useEffect(() => {
-    let mounted = true
-
-    async function initialize() {
-      const { data, error } = await supabase.auth.getSession()
-
-      if (!mounted) return
-
-      if (error) {
-        setError(error.message)
-      }
-
-      setSession(data.session)
-      setLoading(false)
-    }
-
-    initialize()
-
-    const { data: listener } = supabase.auth.onAuthStateChange(
-      (_event, newSession) => {
-        setSession(newSession)
-      }
-    )
-
+    const onOnline = () => { setOnline(true); syncPending() }
+    const onOffline = () => setOnline(false)
+    window.addEventListener('online', onOnline)
+    window.addEventListener('offline', onOffline)
     return () => {
-      mounted = false
-      listener.subscription.unsubscribe()
+      window.removeEventListener('online', onOnline)
+      window.removeEventListener('offline', onOffline)
+      stopCamera()
     }
   }, [])
 
-  useEffect(() => {
-    if (!session?.user) {
-      setProfile(null)
-      setOrganizations([])
-      setMyOrganizations([])
-      setDoctors([])
-      setMedicines([])
-      setAppointments([])
-      return
-    }
+  const pending = records.filter(r => r.syncStatus !== 'synced').length
+  const synced = records.length - pending
+  const average = useMemo(() => {
+    if (!records.length) return null
+    return ['red', 'green', 'blue'].map(k => records.reduce((s, r) => s + Number(r[k] || 0), 0) / records.length)
+  }, [records])
+  const filtered = useMemo(() => records.filter(r => {
+    const q = search.toLowerCase()
+    const date = (r.createdAt || r.date || '').slice(0, 10)
+    return (!q || [r.id, r.sampleName, r.sampleType, r.hex, r.hex_color].join(' ').toLowerCase().includes(q)) &&
+      (!dateFrom || date >= dateFrom) && (!dateTo || date <= dateTo)
+  }).sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || ''))), [records, search, dateFrom, dateTo])
+  const selectedA = records.find(r => r.id === compareA)
+  const selectedB = records.find(r => r.id === compareB)
 
-    loadProfile()
-  }, [session?.user?.id])
-
-  useEffect(() => {
-    if (profile) {
-      loadApplicationData()
-    }
-  }, [profile?.id])
-
-  async function loadProfile() {
-    const { data, error } = await supabase
-      .from('profiles')
-      .select('*')
-      .eq('id', session.user.id)
-      .maybeSingle()
-
-    if (error) {
-      setError(`Profile: ${error.message}`)
-      return
-    }
-
-    setProfile(data)
+  function stopCamera() {
+    if (streamRef.current) streamRef.current.getTracks().forEach(track => track.stop())
+    streamRef.current = null
+    setCameraOn(false)
   }
-
-  async function loadApplicationData() {
-    setError('')
-
-    const [
-      organizationResult,
-      ownOrganizationResult,
-      doctorResult,
-      medicineResult,
-      appointmentResult
-    ] = await Promise.all([
-      supabase
-        .from('organizations')
-        .select('*')
-        .eq('verified', true),
-
-      supabase
-        .from('organizations')
-        .select('*')
-        .eq('owner_id', session.user.id),
-
-      supabase
-        .from('doctors')
-        .select('*'),
-
-      supabase
-        .from('medicines')
-        .select('*'),
-
-      supabase
-        .from('appointments')
-        .select('*')
-        .order('appointment_at', { ascending: false })
-    ])
-
-    if (organizationResult.error) {
-      setError(`Organizations: ${organizationResult.error.message}`)
-    } else {
-      setOrganizations(organizationResult.data || [])
-    }
-
-    if (ownOrganizationResult.error) {
-      setError(`Your organization: ${ownOrganizationResult.error.message}`)
-    } else {
-      setMyOrganizations(ownOrganizationResult.data || [])
-    }
-
-    if (doctorResult.error) {
-      setError(`Doctors: ${doctorResult.error.message}`)
-    } else {
-      setDoctors(doctorResult.data || [])
-    }
-
-    if (medicineResult.error) {
-      setError(`Medicines: ${medicineResult.error.message}`)
-    } else {
-      setMedicines(medicineResult.data || [])
-    }
-
-    if (appointmentResult.error) {
-      setError(`Appointments: ${appointmentResult.error.message}`)
-    } else {
-      setAppointments(appointmentResult.data || [])
-    }
-  }
-
-  async function handleAuth(event) {
-    event.preventDefault()
-    setBusy(true)
-    setError('')
-    setMessage('')
-
+  async function startCamera() {
+    setError(''); setMessage('')
     try {
-      if (mode === 'signup') {
-        const { data, error } = await supabase.auth.signUp({
-          email,
-          password,
-          options: {
-            data: {
-              full_name: fullName,
-              account_type: accountType
-            }
-          }
-        })
-
-        if (error) throw error
-
-        if (data.session) {
-          setMessage('Account created successfully.')
-        } else {
-          setMessage(
-            'Registration submitted. Check your email if confirmation is required, then log in.'
-          )
+      if (!navigator.mediaDevices?.getUserMedia) throw new Error('Camera access is unavailable. Use image upload instead.')
+      stopCamera()
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false })
+      streamRef.current = stream
+      if (videoRef.current) videoRef.current.srcObject = stream
+      setCameraOn(true)
+    } catch (e) { setError(e.message || 'Could not start camera.') }
+  }
+  async function captureCamera() {
+    const video = videoRef.current
+    if (!video || !video.videoWidth) return setError('Camera is not ready yet.')
+    const canvas = document.createElement('canvas')
+    canvas.width = video.videoWidth; canvas.height = video.videoHeight
+    canvas.getContext('2d').drawImage(video, 0, 0)
+    const src = canvas.toDataURL('image/jpeg', 0.92)
+    const blob = await (await fetch(src)).blob()
+    setImageSrc(src); setImageFile(new File([blob], 'camera-capture.jpg', { type: 'image/jpeg' }))
+    setAnalysis(null); stopCamera(); setMessage('Image captured. You can now analyse it.')
+  }
+  async function handleFile(file) {
+    if (!file) return
+    if (!file.type.startsWith('image/')) return setError('Please choose an image file.')
+    if (file.size > 15 * 1024 * 1024) return setError('Please choose an image smaller than 15 MB.')
+    try {
+      setError(''); setMessage('')
+      const src = await dataUrlFromFile(file)
+      setImageSrc(src); setImageFile(file); setAnalysis(null)
+      setRoi({ x: 0, y: 0, width: 100, height: 100 })
+      setMessage('Image loaded. Adjust the analysis region if required.')
+    } catch { setError('Unable to read this image.') }
+  }
+  async function analyseImage() {
+    if (!imageSrc) return setError('Capture or upload an image first.')
+    setBusy(true); setError(''); setMessage('')
+    try {
+      const image = await loadImage(imageSrc)
+      const canvas = document.createElement('canvas')
+      const scale = Math.min(1, 1400 / Math.max(image.naturalWidth, image.naturalHeight))
+      canvas.width = Math.max(1, Math.round(image.naturalWidth * scale))
+      canvas.height = Math.max(1, Math.round(image.naturalHeight * scale))
+      const ctx = canvas.getContext('2d', { willReadFrequently: true })
+      ctx.drawImage(image, 0, 0, canvas.width, canvas.height)
+      const x = Math.floor(canvas.width * roi.x / 100)
+      const y = Math.floor(canvas.height * roi.y / 100)
+      const w = Math.max(1, Math.floor(canvas.width * roi.width / 100))
+      const h = Math.max(1, Math.floor(canvas.height * roi.height / 100))
+      const pixels = ctx.getImageData(x, y, Math.min(w, canvas.width - x), Math.min(h, canvas.height - y))
+      const rgb = averagePixels(pixels)
+      const lab = rgbToLab(rgb.red, rgb.green, rgb.blue)
+      const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data
+      let brightness = 0, sharpness = 0, n = 0
+      for (let i = 0; i < data.length; i += 16) { brightness += luminance(data[i], data[i + 1], data[i + 2]); n++ }
+      brightness /= Math.max(1, n)
+      // Lightweight edge-energy estimate; informational only.
+      for (let yy = 1; yy < canvas.height - 1; yy += 3) {
+        for (let xx = 1; xx < canvas.width - 1; xx += 3) {
+          const p = (yy * canvas.width + xx) * 4
+          const right = p + 4, down = p + canvas.width * 4
+          sharpness += Math.abs(data[p] - data[right]) + Math.abs(data[p] - data[down])
         }
-      } else {
-        const { error } = await supabase.auth.signInWithPassword({
-          email,
-          password
-        })
-
-        if (error) throw error
-
-        setMessage('Login successful.')
       }
-    } catch (err) {
-      setError(err.message || 'Authentication failed.')
-    } finally {
-      setBusy(false)
-    }
+      const quality = brightness < 35 ? 'Image may be too dark' : brightness > 225 ? 'Image may be overexposed' : sharpness / Math.max(1, n) < 1.2 ? 'Image may be soft or blurred' : 'Basic image checks passed'
+      const hex = rgbHex(rgb)
+      const delta = calibration ? deltaE2000(lab, calibration.lab) : null
+      setAnalysis({ ...rgb, hex, lab, brightness: Number(brightness.toFixed(2)), sharpness: Number((sharpness / Math.max(1, n)).toFixed(2)), width: image.naturalWidth, height: image.naturalHeight, fileSize: imageFile?.size || 0, quality, deltaE: delta == null ? null : Number(delta.toFixed(2)) })
+      setMessage('Colour statistics calculated for the selected image region.')
+    } catch (e) { setError(e.message || 'Analysis failed.') }
+    finally { setBusy(false) }
   }
-
-  async function handleLogout() {
-    setBusy(true)
-    const { error } = await supabase.auth.signOut()
-
-    if (error) {
-      setError(error.message)
-    } else {
-      setProfile(null)
-      setMessage('You have logged out.')
-      setActivePage('Dashboard')
-    }
-
-    setBusy(false)
+  async function setAsReference() {
+    if (!imageSrc) return setError('Upload a reference image first.')
+    const old = analysis
+    if (!old) { await analyseImage(); return setError('Run analysis, then choose Set current measurement as reference.') }
+    setCalibration({ rgb: { red: old.red, green: old.green, blue: old.blue }, lab: old.lab, hex: old.hex, setAt: new Date().toISOString() })
+    setMessage('Reference colour measurement saved for educational comparison.')
   }
-
-  async function registerOrganization(event) {
-    event.preventDefault()
-    setBusy(true)
-    setError('')
-    setMessage('')
-
+  async function saveRecord() {
+    if (!analysis) return setError('Analyse an image before saving a record.')
+    setBusy(true); setError('')
     try {
-      if (!['pharmacy', 'hospital'].includes(profile?.account_type)) {
-        throw new Error('Only pharmacy and hospital accounts can register an organization.')
+      const id = crypto.randomUUID ? crypto.randomUUID() : `CHR-${Date.now()}-${Math.random().toString(16).slice(2)}`
+      const createdAt = new Date().toISOString()
+      const record = {
+        id, sampleName: sampleName.trim() || `Image ${records.length + 1}`, sampleType, notes,
+        createdAt, imageData: imageSrc, ...analysis, syncStatus: 'pending', backendId: null,
+        roi: { ...roi }, calibration: calibration ? { hex: calibration.hex, lab: calibration.lab } : null
       }
-
-      const { error } = await supabase
-        .from('organizations')
-        .insert({
-          owner_id: session.user.id,
-          organization_type: profile.account_type,
-          name: organizationName.trim(),
-          address: organizationAddress.trim(),
-          city: organizationCity.trim(),
-          phone: organizationPhone.trim(),
-          verified: false
-        })
-
-      if (error) throw error
-
-      setOrganizationName('')
-      setOrganizationAddress('')
-      setOrganizationPhone('')
-      setMessage('Organization submitted for verification.')
-      await loadApplicationData()
-    } catch (err) {
-      setError(err.message)
-    } finally {
-      setBusy(false)
-    }
+      record.hash = await sha256(JSON.stringify({ ...record, hash: undefined, syncStatus: undefined, backendId: undefined }))
+      await dbPut(record); await refresh()
+      setMessage(`Record saved locally. Integrity hash: ${record.hash.slice(0, 16)}…`)
+      if (navigator.onLine) await syncOne(record)
+    } catch (e) { setError(`Could not save record: ${e.message}`) }
+    finally { setBusy(false) }
   }
-
-  async function addMedicine(event) {
-    event.preventDefault()
-    setBusy(true)
-    setError('')
-    setMessage('')
-
+  async function syncOne(record) {
     try {
-      const pharmacy = myOrganizations.find(
-        item => item.organization_type === 'pharmacy'
-      )
-
-      if (!pharmacy) {
-        throw new Error('Register your pharmacy first. Your pharmacy must be registered before adding medicines.')
-      }
-
-      if (!medicineName.trim() || medicinePrice === '' || medicineStock === '') {
-        throw new Error('Enter the medicine name, price and stock.')
-      }
-
-      const { error } = await supabase
-        .from('medicines')
-        .insert({
-          organization_id: pharmacy.id,
-          name: medicineName.trim(),
-          description: medicineDescription.trim(),
-          price: Number(medicinePrice),
-          stock: Number(medicineStock)
+      const response = await fetch(`${API_URL}/analyses`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          client_record_id: record.id, test_id: null,
+          red: record.red, green: record.green, blue: record.blue, hex_color: record.hex,
+          width: record.width, height: record.height, file_size: record.fileSize || 0,
+          brightness: record.brightness, sharpness: record.sharpness, quality_message: record.quality
         })
-
-      if (error) throw error
-
-      setMedicineName('')
-      setMedicineDescription('')
-      setMedicinePrice('')
-      setMedicineStock('')
-      setMessage('Medicine added to your inventory.')
-      await loadApplicationData()
-    } catch (err) {
-      setError(err.message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function deleteMedicine(id) {
-    if (!window.confirm('Delete this medicine listing?')) return
-
-    setBusy(true)
-    setError('')
-    setMessage('')
-
-    const { error } = await supabase
-      .from('medicines')
-      .delete()
-      .eq('id', id)
-
-    if (error) {
-      setError(error.message)
-    } else {
-      setMessage('Medicine listing deleted.')
-      await loadApplicationData()
-    }
-
-    setBusy(false)
-  }
-
-  async function addDoctor(event) {
-    event.preventDefault()
-    setBusy(true)
-    setError('')
-    setMessage('')
-
-    try {
-      const hospital = myOrganizations.find(
-        item => item.organization_type === 'hospital'
-      )
-
-      if (!hospital) {
-        throw new Error('Register your hospital first.')
-      }
-
-      if (!doctorName.trim() || !doctorSpecialty.trim()) {
-        throw new Error('Enter the doctor name and specialty.')
-      }
-
-      const { error } = await supabase
-        .from('doctors')
-        .insert({
-          organization_id: hospital.id,
-          name: doctorName.trim(),
-          specialty: doctorSpecialty.trim(),
-          qualifications: doctorQualifications.trim(),
-          consultation_fee: doctorFee === '' ? null : Number(doctorFee),
-          available: true
-        })
-
-      if (error) throw error
-
-      setDoctorName('')
-      setDoctorSpecialty('')
-      setDoctorQualifications('')
-      setDoctorFee('')
-      setMessage('Doctor added successfully.')
-      await loadApplicationData()
-    } catch (err) {
-      setError(err.message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function bookAppointment(event) {
-    event.preventDefault()
-    setBusy(true)
-    setError('')
-    setMessage('')
-
-    try {
-      if (!appointmentHospital || !appointmentDoctor || !appointmentDate) {
-        throw new Error('Select a hospital, doctor and appointment date.')
-      }
-
-      const selectedDoctor = doctors.find(
-        doctor => doctor.id === appointmentDoctor
-      )
-
-      if (!selectedDoctor || selectedDoctor.organization_id !== appointmentHospital) {
-        throw new Error('Choose a doctor from the selected hospital.')
-      }
-
-      const { error } = await supabase
-        .from('appointments')
-        .insert({
-          customer_id: session.user.id,
-          hospital_id: appointmentHospital,
-          doctor_id: appointmentDoctor,
-          appointment_at: new Date(appointmentDate).toISOString(),
-          reason: appointmentReason.trim(),
-          status: 'pending'
-        })
-
-      if (error) throw error
-
-      setAppointmentHospital('')
-      setAppointmentDoctor('')
-      setAppointmentDate('')
-      setAppointmentReason('')
-      setMessage('Appointment request submitted.')
-      await loadApplicationData()
-    } catch (err) {
-      setError(err.message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function updateAppointmentStatus(id, status) {
-    setBusy(true)
-    setError('')
-    setMessage('')
-
-    const { error } = await supabase
-      .from('appointments')
-      .update({ status })
-      .eq('id', id)
-
-    if (error) {
-      setError(
-        `Could not update appointment. Your current database policies may not allow this action. ${error.message}`
-      )
-    } else {
-      setMessage(`Appointment ${status}.`)
-      await loadApplicationData()
-    }
-
-    setBusy(false)
-  }
-
-  async function findNearbyHospitals() {
-    if (!navigator.geolocation) {
-      setLocationMessage('Geolocation is not supported by this browser.')
-      return
-    }
-
-    setLocationLoading(true)
-    setLocationMessage('Getting your location...')
-    setNearbyHospitals([])
-
-    navigator.geolocation.getCurrentPosition(
-      async position => {
-        const lat = position.coords.latitude
-        const lon = position.coords.longitude
-
-        setLocation({ lat, lon })
-
-        const databaseHospitals = organizations
-          .filter(org =>
-            org.organization_type === 'hospital' &&
-            org.latitude != null &&
-            org.longitude != null
-          )
-          .map(org => ({
-            id: org.id,
-            name: org.name,
-            address: org.address || '',
-            city: org.city || '',
-            distance: distanceBetween(
-              lat,
-              lon,
-              Number(org.latitude),
-              Number(org.longitude)
-            ),
-            source: 'Registered hospital'
-          }))
-          .filter(hospital => hospital.distance <= RADIUS_METRES)
-
-        let mapHospitals = []
-
-        try {
-          const query = `
-            [out:json][timeout:20];
-            (
-              node["amenity"="hospital"](around:${RADIUS_METRES},${lat},${lon});
-              way["amenity"="hospital"](around:${RADIUS_METRES},${lat},${lon});
-              relation["amenity"="hospital"](around:${RADIUS_METRES},${lat},${lon});
-            );
-            out center tags;
-          `
-
-          const response = await fetch(
-            'https://overpass-api.de/api/interpreter',
-            {
-              method: 'POST',
-              body: query
-            }
-          )
-
-          if (!response.ok) {
-            throw new Error('Nearby map search is temporarily unavailable.')
-          }
-
-          const result = await response.json()
-
-          mapHospitals = (result.elements || []).map(item => {
-            const hospitalLat = item.lat ?? item.center?.lat
-            const hospitalLon = item.lon ?? item.center?.lon
-
-            if (hospitalLat == null || hospitalLon == null) return null
-
-            const tags = item.tags || {}
-
-            return {
-              id: `osm-${item.type}-${item.id}`,
-              name: tags.name || 'Unnamed hospital',
-              address: [
-                tags['addr:street'],
-                tags['addr:suburb'],
-                tags['addr:city']
-              ].filter(Boolean).join(', '),
-              city: tags['addr:city'] || '',
-              distance: distanceBetween(
-                lat,
-                lon,
-                hospitalLat,
-                hospitalLon
-              ),
-              source: 'OpenStreetMap',
-              mapUrl: `https://www.openstreetmap.org/?mlat=${hospitalLat}&mlon=${hospitalLon}#map=17/${hospitalLat}/${hospitalLon}`
-            }
-          }).filter(Boolean)
-        } catch (err) {
-          setLocationMessage(
-            `Map search unavailable. Showing hospitals with registered coordinates only. ${err.message}`
-          )
-        }
-
-        const unique = new Map()
-
-        ;[...databaseHospitals, ...mapHospitals].forEach(hospital => {
-          const key = hospital.name.toLowerCase()
-          const previous = unique.get(key)
-
-          if (!previous || hospital.distance < previous.distance) {
-            unique.set(key, hospital)
-          }
-        })
-
-        const results = [...unique.values()]
-          .filter(hospital => hospital.distance <= RADIUS_METRES)
-          .sort((a, b) => a.distance - b.distance)
-
-        setNearbyHospitals(results)
-        setLocationLoading(false)
-        setLocationMessage(
-          results.length
-            ? `Found ${results.length} hospitals within 20 km. Distances are approximate straight-line distances.`
-            : 'No hospitals with available location data were found within 20 km.'
-        )
-      },
-      err => {
-        setLocationLoading(false)
-        setLocationMessage(
-          err.code === 1
-            ? 'Location permission was denied. Allow location access in your browser and try again.'
-            : 'Unable to get your location. Please try again.'
-        )
-      },
-      {
-        enableHighAccuracy: true,
-        timeout: 15000,
-        maximumAge: 60000
-      }
-    )
-  }
-
-  const filteredMedicines = useMemo(() => {
-    const search = medicineSearch.trim().toLowerCase()
-
-    return medicines
-      .filter(medicine => {
-        const name = medicine.name || ''
-        const description = medicine.description || ''
-
-        return (
-          !search ||
-          name.toLowerCase().includes(search) ||
-          description.toLowerCase().includes(search)
-        )
       })
-      .sort((a, b) => Number(a.price) - Number(b.price))
-  }, [medicines, medicineSearch])
-
-  const filteredDoctors = useMemo(() => {
-    const search = doctorSearch.trim().toLowerCase()
-
-    return doctors.filter(doctor => {
-      const hospital = organizations.find(
-        org => org.id === doctor.organization_id
-      )
-
-      return (
-        doctor.available &&
-        (!search ||
-          (doctor.name || '').toLowerCase().includes(search) ||
-          (doctor.specialty || '').toLowerCase().includes(search) ||
-          (hospital?.name || '').toLowerCase().includes(search))
-      )
-    })
-  }, [doctors, organizations, doctorSearch])
-
-  const filteredHospitals = useMemo(() => {
-    const search = hospitalSearch.trim().toLowerCase()
-
-    return organizations.filter(org =>
-      org.organization_type === 'hospital' &&
-      (!search ||
-        (org.name || '').toLowerCase().includes(search) ||
-        (org.city || '').toLowerCase().includes(search) ||
-        (org.address || '').toLowerCase().includes(search))
-    )
-  }, [organizations, hospitalSearch])
-
-  const ownPharmacy = myOrganizations.find(
-    org => org.organization_type === 'pharmacy'
-  )
-
-  const ownHospital = myOrganizations.find(
-    org => org.organization_type === 'hospital'
-  )
-
-  const myMedicines = medicines.filter(
-    item => item.organization_id === ownPharmacy?.id
-  )
-
-  const myDoctors = doctors.filter(
-    item => item.organization_id === ownHospital?.id
-  )
-
-  const availableAppointmentDoctors = doctors.filter(
-    doctor =>
-      doctor.organization_id === appointmentHospital &&
-      doctor.available
-  )
-
-  function organizationForMedicine(medicine) {
-    return organizations.find(
-      org => org.id === medicine.organization_id
-    )
+      if (!response.ok) throw new Error((await response.json()).detail || `HTTP ${response.status}`)
+      const payload = await response.json()
+      await dbPut({ ...record, syncStatus: 'synced', backendId: payload.analysis?.id || record.backendId })
+      await refresh()
+      return true
+    } catch (e) { setMessage(`Saved locally; sync pending (${e.message}).`); return false }
+  }
+  async function syncPending() {
+    if (!navigator.onLine) return
+    const rows = await dbAll()
+    for (const row of rows) if (row.syncStatus !== 'synced') await syncOne(row)
+    await refresh()
+  }
+  async function deleteRecord(id) {
+    if (!window.confirm('Delete this local record? This cannot be undone.')) return
+    await dbDelete(id); await refresh(); setMessage('Local record deleted.')
+  }
+  async function verifyRecord(record) {
+    const payload = { ...record }
+    const expected = await sha256(JSON.stringify({ ...payload, hash: undefined, syncStatus: undefined, backendId: undefined }))
+    setMessage(expected === record.hash ? 'Integrity check passed: the stored record matches its SHA-256 hash.' : 'Integrity check failed: record contents do not match the saved hash.')
+  }
+  function exportJSON() {
+    const blob = new Blob([JSON.stringify({ format: 'ChromaScanBackup', version: 1, exportedAt: new Date().toISOString(), records }, null, 2)], { type: 'application/json' })
+    downloadBlob(blob, `ChromaScan_Backup_${new Date().toISOString().slice(0, 10)}.json`)
+  }
+  async function importJSON(file) {
+    if (!file) return
+    try {
+      const parsed = JSON.parse(await file.text())
+      const rows = Array.isArray(parsed) ? parsed : parsed.records
+      if (!Array.isArray(rows)) throw new Error('Backup does not contain a records array.')
+      const existing = new Set((await dbAll()).map(r => r.id))
+      let added = 0
+      for (const row of rows) {
+        if (!row?.id || existing.has(row.id)) continue
+        await dbPut({ ...row, syncStatus: row.syncStatus || 'pending' }); added++
+      }
+      await refresh(); setMessage(`Restore complete: ${added} new records imported. Existing records were kept.`)
+    } catch (e) { setError(`Import failed: ${e.message}`) }
+  }
+  function exportCSV() {
+    const cols = ['id', 'sampleName', 'sampleType', 'createdAt', 'red', 'green', 'blue', 'hex', 'brightness', 'sharpness', 'syncStatus', 'hash']
+    const lines = [cols.join(','), ...filtered.map(r => cols.map(k => `"${String(r[k] ?? '').replaceAll('"', '""')}"`).join(','))]
+    downloadBlob(new Blob([lines.join('\n')], { type: 'text/csv' }), 'ChromaScan_Records.csv')
+  }
+  function downloadBlob(blob, name) {
+    const url = URL.createObjectURL(blob); const a = document.createElement('a')
+    a.href = url; a.download = name; a.click(); URL.revokeObjectURL(url)
+  }
+  async function openPdf(record) {
+    if (!record.backendId) return setError('This record is not synced yet. Sync it before requesting a server PDF report.')
+    window.open(`${API_URL}/analyses/${record.backendId}/report`, '_blank', 'noopener,noreferrer')
+  }
+  async function lookupVerification() {
+    if (!verificationId.trim()) return
+    try {
+      const res = await fetch(`${API_URL}/verify/${encodeURIComponent(verificationId.trim())}`)
+      if (!res.ok) throw new Error((await res.json()).detail || 'Record not found')
+      const data = await res.json()
+      setMessage(`Server record found. Integrity reference: ${data.client_record_id}. Stored RGB: ${data.rgb}. This confirms record lookup only, not the validity of an experiment.`)
+    } catch (e) { setError(e.message) }
   }
 
-  function organizationForDoctor(doctor) {
-    return organizations.find(
-      org => org.id === doctor.organization_id
-    )
-  }
-
-  function organizationForAppointment(appointment) {
-    return organizations.find(
-      org => org.id === appointment.hospital_id
-    )
-  }
-
-  function doctorForAppointment(appointment) {
-    return doctors.find(
-      doctor => doctor.id === appointment.doctor_id
-    )
-  }
-
-  if (loading) {
-    return <div className="auth-page"><div className="auth-card">Loading HealthSync Hub...</div></div>
-  }
-
-  if (!session) {
-    return (
-      <div className="auth-page">
-        <div className="auth-card">
-          <div className="brand-mark">✚</div>
-          <h1>HealthSync Hub</h1>
-          <p className="subtitle">
-            Your healthcare discovery and appointment portal.
-          </p>
-
-          <div className="auth-tabs">
-            <button
-              type="button"
-              className={mode === 'login' ? 'active' : ''}
-              onClick={() => {
-                setMode('login')
-                setError('')
-                setMessage('')
-              }}
-            >
-              Login
-            </button>
-            <button
-              type="button"
-              className={mode === 'signup' ? 'active' : ''}
-              onClick={() => {
-                setMode('signup')
-                setError('')
-                setMessage('')
-              }}
-            >
-              Sign up
-            </button>
+  const nav = ['Dashboard', 'Capture Image', 'Calibration', 'Image Analysis', 'Results', 'Records', 'Analysis History', 'Verification']
+  return <div className="app-container">
+    <header className="app-header"><div><h1>🎨 ChromaScan</h1><p>Educational Image Colour Analysis Platform</p></div><div className="header-status"><span className={online ? 'dot online' : 'dot offline'} /> {online ? 'Online' : 'Offline'} · {pending} pending sync</div></header>
+    <nav className="main-navigation">{nav.map(n => <button key={n} className={tab === n ? 'active' : ''} onClick={() => setTab(n)}>{n}</button>)}</nav>
+    <main className="main-content">
+      {error && <div className="error-message">{error}<button className="dismiss" onClick={() => setError('')}>×</button></div>}
+      {message && <div className="notice-message">{message}<button className="dismiss" onClick={() => setMessage('')}>×</button></div>}
+      {tab === 'Dashboard' && <section>
+        <h2>Dashboard</h2><p className="intro">Overview of locally stored educational image-colour records.</p>
+        <div className="dashboard-grid">
+          <Stat title="Total Records" value={records.length} />
+          <Stat title="Pending Sync" value={pending} />
+          <Stat title="Synced Records" value={synced} />
+          <Stat title="Connection" value={online ? 'Online' : 'Offline'} />
+          <Stat title="Storage" value="IndexedDB" />
+          <Stat title="Reference" value={calibration?.hex || 'Not set'} />
+        </div>
+        <div className="panel"><h3>Average RGB Values</h3>{average ? <div className="rgb-bars">{['Red', 'Green', 'Blue'].map((k, i) => <div key={k}><label>{k}: {average[i].toFixed(1)}</label><div className="bar"><span style={{ width: `${average[i] / 255 * 100}%` }} /></div></div>)}</div> : <p>No records saved yet.</p>}</div>
+        <div className="button-row"><button onClick={() => setTab('Capture Image')}>Start image capture</button><button className="secondary-button" onClick={syncPending}>Sync pending records</button><button className="secondary-button" onClick={exportJSON}>Export backup</button></div>
+      </section>}
+      {tab === 'Capture Image' && <section>
+        <h2>Capture Image</h2><p className="intro">Use a camera or upload an image. No location data is collected.</p>
+        <div className="panel"><div className="button-row"><button onClick={startCamera}>Start camera</button><button className="secondary-button" onClick={stopCamera}>Stop camera</button></div>
+          <video ref={videoRef} className="camera-preview" autoPlay playsInline muted />
+          {cameraOn && <button onClick={captureCamera}>Capture frame</button>}
+          <div className="form-group"><label>Upload image</label><input ref={fileInputRef} type="file" accept="image/*" onChange={e => handleFile(e.target.files?.[0])} /></div>
+          {imageSrc && <div className="image-preview-container"><img className="image-preview" src={imageSrc} alt="Selected image preview" /><p>{imageFile?.name || 'Camera image'} · {formatBytes(imageFile?.size || 0)}</p></div>}
+        </div>
+      </section>}
+      {tab === 'Calibration' && <section>
+        <h2>Reference Colour</h2><p className="intro">Set a reference from the currently loaded image measurement. This is a simple reference-image comparison, not certified colour-card calibration.</p>
+        <div className="panel"><p>Current reference: <strong>{calibration?.hex || 'Not set'}</strong></p>{calibration && <div className="colour-swatch" style={{ background: calibration.hex }} />}
+          <button disabled={!analysis} onClick={setAsReference}>Set current measurement as reference</button>
+          <button className="secondary-button" onClick={() => { setCalibration(null); setMessage('Reference cleared.') }}>Clear reference</button>
+        </div>
+      </section>}
+      {tab === 'Image Analysis' && <section>
+        <h2>Image Analysis</h2><p className="intro">Measure average pixel colour in a configurable rectangular region.</p>
+        {!imageSrc ? <div className="panel"><p>Capture or upload an image first.</p><button onClick={() => setTab('Capture Image')}>Go to capture</button></div> : <>
+          <div className="panel"><img className="image-preview" src={imageSrc} alt="Image to analyse" />
+            <h3>Region of interest (%)</h3><div className="roi-grid">
+              {Object.entries(roi).map(([key, value]) => <label key={key}>{key.toUpperCase()} <input type="number" min={key === 'width' || key === 'height' ? 1 : 0} max={100} value={value} onChange={e => setRoi(v => ({ ...v, [key]: Math.max(0, Math.min(100, Number(e.target.value))) }))} /></label>)}
+            </div>
+            <div className="form-group"><label>Sample name</label><input value={sampleName} onChange={e => setSampleName(e.target.value)} placeholder="Optional sample label" /></div>
+            <div className="form-group"><label>Image category</label><select value={sampleType} onChange={e => setSampleType(e.target.value)}><option>Educational image</option><option>Colour reference</option><option>Camera test</option><option>Other</option></select></div>
+            <div className="form-group"><label>Notes</label><textarea value={notes} onChange={e => setNotes(e.target.value)} rows="3" /></div>
+            <div className="button-row"><button disabled={busy} onClick={analyseImage}>{busy ? 'Analysing…' : 'Analyse image'}</button><button disabled={!analysis} className="secondary-button" onClick={saveRecord}>Save record</button></div>
           </div>
-
-          <form onSubmit={handleAuth}>
-            {mode === 'signup' && (
-              <>
-                <label>Full name</label>
-                <input
-                  value={fullName}
-                  onChange={event => setFullName(event.target.value)}
-                  placeholder="Enter your full name"
-                  required
-                />
-
-                <label>Account type</label>
-                <select
-                  value={accountType}
-                  onChange={event => setAccountType(event.target.value)}
-                >
-                  <option value="customer">Customer</option>
-                  <option value="pharmacy">Pharmacy</option>
-                  <option value="hospital">Hospital</option>
-                </select>
-              </>
-            )}
-
-            <label>Email address</label>
-            <input
-              type="email"
-              value={email}
-              onChange={event => setEmail(event.target.value)}
-              placeholder="Enter your email"
-              required
-            />
-
-            <label>Password</label>
-            <input
-              type="password"
-              value={password}
-              onChange={event => setPassword(event.target.value)}
-              placeholder="Enter your password"
-              minLength={6}
-              required
-            />
-
-            <button className="primary-btn" disabled={busy}>
-              {busy
-                ? 'Please wait...'
-                : mode === 'login'
-                  ? 'Login'
-                  : 'Create account'}
-            </button>
-          </form>
-
-          {message && <div className="notice">{message}</div>}
-          {error && <div className="notice">{error}</div>}
-
-          <p className="small-note">
-            HealthSync Hub is a college project prototype. Pharmacy listings
-            and appointment requests depend on database records and verification.
-          </p>
+        </>}
+      </section>}
+      {tab === 'Results' && <section><h2>Analysis Results</h2>{analysis ? <ResultPanel analysis={analysis} /> : <div className="panel"><p>No current analysis. Choose Image Analysis and run an analysis.</p></div>}</section>}
+      {tab === 'Records' && <section>
+        <h2>Records</h2><div className="records-toolbar"><input placeholder="Search records…" value={search} onChange={e => setSearch(e.target.value)} /><button onClick={exportCSV}>Export CSV</button><button className="secondary-button" onClick={exportJSON}>JSON backup</button><label className="file-button">Restore JSON<input type="file" accept="application/json,.json" onChange={e => importJSON(e.target.files?.[0])} /></label></div>
+        <div className="history-filters"><label>From<input type="date" value={dateFrom} onChange={e => setDateFrom(e.target.value)} /></label><label>To<input type="date" value={dateTo} onChange={e => setDateTo(e.target.value)} /></label><button className="secondary-button" onClick={() => { setSearch(''); setDateFrom(''); setDateTo('') }}>Clear filters</button></div>
+        <div className="records-list">{filtered.map(r => <RecordCard key={r.id} record={r} onDelete={deleteRecord} onVerify={verifyRecord} onSync={syncOne} onPdf={openPdf} />)}{!filtered.length && <div className="panel">No matching records.</div>}</div>
+      </section>}
+      {tab === 'Analysis History' && <section><h2>Analysis History & Comparison</h2><p className="intro">Compare saved RGB measurements. Similarity is a simplified mathematical image-colour comparison only.</p>
+        <div className="comparison-section"><div className="compare-controls"><label>Record A<select value={compareA} onChange={e => setCompareA(e.target.value)}><option value="">Choose record</option>{records.map(r => <option key={r.id} value={r.id}>{r.sampleName} · {r.hex}</option>)}</select></label><label>Record B<select value={compareB} onChange={e => setCompareB(e.target.value)}><option value="">Choose record</option>{records.map(r => <option key={r.id} value={r.id}>{r.sampleName} · {r.hex}</option>)}</select></label></div>
+          {selectedA && selectedB && <Comparison a={selectedA} b={selectedB} />}
         </div>
-      </div>
-    )
-  }
-
-  const displayName =
-    profile?.full_name ||
-    session.user.user_metadata?.full_name ||
-    session.user.email
-
-  const account = profile?.account_type ||
-    session.user.user_metadata?.account_type ||
-    'customer'
-
-  const navigation = [
-    'Dashboard',
-    'Medicine Finder',
-    'Pharmacy Directory',
-    'Doctor Finder',
-    'Hospital Directory',
-    'Nearby Hospitals',
-    'Appointments',
-    'My Portal'
-  ]
-
-  return (
-    <div className="app-shell">
-      <header className="topbar">
-        <div className="brand">
-          <span className="brand-mark small">✚</span>
-          <span>HealthSync Hub</span>
-        </div>
-
-        <div className="user-area">
-          <span>{displayName}</span>
-          <button
-            className="logout-btn"
-            onClick={handleLogout}
-            disabled={busy}
-          >
-            Logout
-          </button>
-        </div>
-      </header>
-
-      <div className="welcome">
-        <h1>Welcome, {displayName}!</h1>
-        <p>
-          Your healthcare discovery and appointment portal.
-          {' '}Account: {account}
-        </p>
-      </div>
-
-      <nav className="main-nav">
-        {navigation.map(page => (
-          <button
-            key={page}
-            className={activePage === page ? 'selected' : ''}
-            onClick={() => {
-              setActivePage(page)
-              setError('')
-              setMessage('')
-            }}
-          >
-            {page}
-          </button>
-        ))}
-      </nav>
-
-      <main>
-        {(message || error) && (
-          <div className="global-notice">
-            {message && <div className="notice">{message}</div>}
-            {error && <div className="notice">{error}</div>}
-          </div>
-        )}
-
-        {activePage === 'Dashboard' && (
-          <section>
-            <h2>Dashboard</h2>
-            <p>Your HealthSync Hub overview.</p>
-
-            <div className="feature-grid">
-              <button
-                className="feature-card"
-                onClick={() => setActivePage('Medicine Finder')}
-              >
-                <span>💊</span>
-                <h3>Medicine Finder</h3>
-                <p>Search available medicine listings and compare prices.</p>
-              </button>
-
-              <button
-                className="feature-card"
-                onClick={() => setActivePage('Doctor Finder')}
-              >
-                <span>🩺</span>
-                <h3>Doctor Finder</h3>
-                <p>Explore doctors listed by registered hospitals.</p>
-              </button>
-
-              <button
-                className="feature-card"
-                onClick={() => setActivePage('Hospital Directory')}
-              >
-                <span>🏥</span>
-                <h3>Hospital Directory</h3>
-                <p>Find verified hospitals in the directory.</p>
-              </button>
-
-              <button
-                className="feature-card"
-                onClick={() => setActivePage('Appointments')}
-              >
-                <span>📅</span>
-                <h3>Appointments</h3>
-                <p>Request and view appointment bookings.</p>
-              </button>
-            </div>
-
-            <div className="result-grid">
-              <div className="result-card">
-                <h3>Medicine listings</h3>
-                <p><strong>{medicines.length}</strong> database listings visible to your account.</p>
-              </div>
-              <div className="result-card">
-                <h3>Verified pharmacies</h3>
-                <p><strong>{organizations.filter(o => o.organization_type === 'pharmacy').length}</strong> pharmacies.</p>
-              </div>
-              <div className="result-card">
-                <h3>Verified hospitals</h3>
-                <p><strong>{organizations.filter(o => o.organization_type === 'hospital').length}</strong> hospitals.</p>
-              </div>
-            </div>
-          </section>
-        )}
-
-        {activePage === 'Medicine Finder' && (
-          <section>
-            <h2>Medicine Finder</h2>
-            <p>Search medicine listings from verified pharmacies. Results depend on the database inventory.</p>
-
-            <input
-              className="search-box"
-              value={medicineSearch}
-              onChange={event => setMedicineSearch(event.target.value)}
-              placeholder="Search medicine by name or description..."
-            />
-
-            <p className="small-note">
-              Results are sorted by listed price, lowest first. Confirm price
-              and stock directly with the pharmacy before visiting.
-            </p>
-
-            <div className="result-grid">
-              {filteredMedicines.map(medicine => {
-                const pharmacy = organizationForMedicine(medicine)
-
-                return (
-                  <article className="result-card" key={medicine.id}>
-                    <h3>{medicine.name}</h3>
-                    <p>{medicine.description || 'No description provided.'}</p>
-                    <p><strong>Price:</strong> {money(medicine.price)}</p>
-                    <p><strong>Stock listed:</strong> {medicine.stock}</p>
-                    <p><strong>Pharmacy:</strong> {pharmacy?.name || 'Pharmacy details unavailable'}</p>
-                    <p><strong>Location:</strong> {pharmacy?.address || pharmacy?.city || 'Not provided'}</p>
-                  </article>
-                )
-              })}
-            </div>
-
-            {filteredMedicines.length === 0 && (
-              <div className="empty-state">
-                No matching medicine listings found. Try another search or check again later.
-              </div>
-            )}
-          </section>
-        )}
-
-        {activePage === 'Pharmacy Directory' && (
-          <section>
-            <h2>Pharmacy Directory</h2>
-            <p>Pharmacies registered and verified in HealthSync Hub.</p>
-
-            <div className="result-grid">
-              {organizations
-                .filter(org => org.organization_type === 'pharmacy')
-                .map(pharmacy => (
-                  <article className="result-card" key={pharmacy.id}>
-                    <h3>{pharmacy.name}</h3>
-                    <span className="verified-label">Verified listing</span>
-                    <p>{pharmacy.address || 'Address not provided'}</p>
-                    <p>{pharmacy.city || ''}</p>
-                    <p>{pharmacy.phone || 'Phone not provided'}</p>
-                    <p>
-                      <strong>
-                        {medicines.filter(m => m.organization_id === pharmacy.id).length}
-                      </strong>
-                      {' '}medicine listings
-                    </p>
-                  </article>
-                ))}
-            </div>
-
-            {organizations.filter(org => org.organization_type === 'pharmacy').length === 0 && (
-              <div className="empty-state">
-                No verified pharmacies are available yet.
-              </div>
-            )}
-          </section>
-        )}
-
-        {activePage === 'Doctor Finder' && (
-          <section>
-            <h2>Doctor Finder</h2>
-            <p>Find doctors listed by verified hospitals.</p>
-
-            <input
-              className="search-box"
-              value={doctorSearch}
-              onChange={event => setDoctorSearch(event.target.value)}
-              placeholder="Search doctor, specialty or hospital..."
-            />
-
-            <div className="result-grid">
-              {filteredDoctors.map(doctor => {
-                const hospital = organizationForDoctor(doctor)
-
-                return (
-                  <article className="result-card" key={doctor.id}>
-                    <h3>Dr. {doctor.name}</h3>
-                    <p><strong>Specialty:</strong> {doctor.specialty}</p>
-                    <p><strong>Qualifications:</strong> {doctor.qualifications || 'Not provided'}</p>
-                    <p><strong>Hospital:</strong> {hospital?.name || 'Hospital details unavailable'}</p>
-                    <p><strong>Consultation fee:</strong> {doctor.consultation_fee == null ? 'Not listed' : money(doctor.consultation_fee)}</p>
-                    <span className="verified-label">Available listing</span>
-                  </article>
-                )
-              })}
-            </div>
-
-            {filteredDoctors.length === 0 && (
-              <div className="empty-state">
-                No matching available doctors found.
-              </div>
-            )}
-          </section>
-        )}
-
-        {activePage === 'Hospital Directory' && (
-          <section>
-            <h2>Hospital Directory</h2>
-            <p>Browse verified hospitals registered on the platform.</p>
-
-            <input
-              className="search-box"
-              value={hospitalSearch}
-              onChange={event => setHospitalSearch(event.target.value)}
-              placeholder="Search hospital or city..."
-            />
-
-            <div className="result-grid">
-              {filteredHospitals.map(hospital => (
-                <article className="result-card" key={hospital.id}>
-                  <h3>{hospital.name}</h3>
-                  <span className="verified-label">Verified listing</span>
-                  <p>{hospital.address || 'Address not provided'}</p>
-                  <p>{hospital.city || ''}</p>
-                  <p>{hospital.phone || 'Phone not provided'}</p>
-                  {hospital.address && (
-                    <a
-                      href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${hospital.name} ${hospital.address} ${hospital.city || ''}`)}`}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      View directions
-                    </a>
-                  )}
-                </article>
-              ))}
-            </div>
-
-            {filteredHospitals.length === 0 && (
-              <div className="empty-state">
-                No verified hospitals match your search.
-              </div>
-            )}
-          </section>
-        )}
-
-        {activePage === 'Nearby Hospitals' && (
-          <section>
-            <h2>Nearby Hospitals</h2>
-            <p>Find hospitals within 20 km of your current browser location.</p>
-
-            <div className="form-panel">
-              <h3>Search using your location</h3>
-              <p>Your browser will ask for location permission. Your coordinates are used to calculate approximate distances.</p>
-              <button
-                className="primary-btn"
-                onClick={findNearbyHospitals}
-                disabled={locationLoading}
-              >
-                {locationLoading ? 'Finding hospitals...' : 'Use my location'}
-              </button>
-
-              {locationMessage && <p className="small-note">{locationMessage}</p>}
-              {location && (
-                <p className="small-note">
-                  Location acquired: {location.lat.toFixed(5)}, {location.lon.toFixed(5)}
-                </p>
-              )}
-            </div>
-
-            <div className="result-grid">
-              {nearbyHospitals.map(hospital => (
-                <article className="result-card" key={hospital.id}>
-                  <h3>{hospital.name}</h3>
-                  <p>{hospital.address || hospital.city || 'Address not available'}</p>
-                  <p><strong>Distance:</strong> {(hospital.distance / 1000).toFixed(2)} km</p>
-                  <p><strong>Source:</strong> {hospital.source}</p>
-                  {hospital.mapUrl && (
-                    <a href={hospital.mapUrl} target="_blank" rel="noreferrer">
-                      View on OpenStreetMap
-                    </a>
-                  )}
-                </article>
-              ))}
-            </div>
-          </section>
-        )}
-
-        {activePage === 'Appointments' && (
-          <section>
-            <h2>Appointments</h2>
-            <p>Appointment requests are submitted to the selected hospital.</p>
-
-            {account === 'customer' && (
-              <div className="form-panel">
-                <h3>Request an appointment</h3>
-                <form onSubmit={bookAppointment}>
-                  <label>Hospital</label>
-                  <select
-                    value={appointmentHospital}
-                    onChange={event => {
-                      setAppointmentHospital(event.target.value)
-                      setAppointmentDoctor('')
-                    }}
-                    required
-                  >
-                    <option value="">Select a hospital</option>
-                    {organizations
-                      .filter(org => org.organization_type === 'hospital')
-                      .map(hospital => (
-                        <option key={hospital.id} value={hospital.id}>
-                          {hospital.name}
-                        </option>
-                      ))}
-                  </select>
-
-                  <label>Doctor</label>
-                  <select
-                    value={appointmentDoctor}
-                    onChange={event => setAppointmentDoctor(event.target.value)}
-                    required
-                    disabled={!appointmentHospital}
-                  >
-                    <option value="">Select a doctor</option>
-                    {availableAppointmentDoctors.map(doctor => (
-                      <option key={doctor.id} value={doctor.id}>
-                        {doctor.name} — {doctor.specialty}
-                      </option>
-                    ))}
-                  </select>
-
-                  <label>Date and time</label>
-                  <input
-                    type="datetime-local"
-                    value={appointmentDate}
-                    onChange={event => setAppointmentDate(event.target.value)}
-                    min={new Date().toISOString().slice(0, 16)}
-                    required
-                  />
-
-                  <label>Reason for appointment</label>
-                  <textarea
-                    value={appointmentReason}
-                    onChange={event => setAppointmentReason(event.target.value)}
-                    placeholder="Briefly describe the reason for your appointment"
-                  />
-
-                  <button className="primary-btn" disabled={busy}>
-                    {busy ? 'Submitting...' : 'Request appointment'}
-                  </button>
-                </form>
-              </div>
-            )}
-
-            <h3>Appointment records</h3>
-            <div className="result-grid">
-              {appointments.map(appointment => {
-                const hospital = organizationForAppointment(appointment)
-                const doctor = doctorForAppointment(appointment)
-
-                return (
-                  <article className="result-card" key={appointment.id}>
-                    <h3>{hospital?.name || 'Hospital appointment'}</h3>
-                    <p><strong>Doctor:</strong> {doctor?.name || 'Doctor details unavailable'}</p>
-                    <p><strong>Date:</strong> {new Date(appointment.appointment_at).toLocaleString()}</p>
-                    <p><strong>Reason:</strong> {appointment.reason || 'Not specified'}</p>
-                    <p><strong>Status:</strong> <span className="status-label">{appointment.status}</span></p>
-
-                    {account === 'hospital' &&
-                      myOrganizations.some(org => org.id === appointment.hospital_id) &&
-                      appointment.status === 'pending' && (
-                        <div>
-                          <button
-                            className="primary-btn"
-                            disabled={busy}
-                            onClick={() => updateAppointmentStatus(appointment.id, 'accepted')}
-                          >
-                            Accept
-                          </button>
-                          <button
-                            className="logout-btn"
-                            disabled={busy}
-                            onClick={() => updateAppointmentStatus(appointment.id, 'rejected')}
-                          >
-                            Reject
-                          </button>
-                        </div>
-                      )}
-                  </article>
-                )
-              })}
-            </div>
-
-            {appointments.length === 0 && (
-              <div className="empty-state">
-                No appointment records are available to this account.
-              </div>
-            )}
-          </section>
-        )}
-
-        {activePage === 'My Portal' && (
-          <section>
-            <h2>My Portal</h2>
-            <p>Manage your organization, inventory or doctor listings.</p>
-
-            <div className="info-panel">
-              <h3>Account details</h3>
-              <p><strong>Name:</strong> {displayName}</p>
-              <p><strong>Email:</strong> {session.user.email}</p>
-              <p><strong>Account type:</strong> {account}</p>
-            </div>
-
-            {account !== 'customer' && (
-              <div className="form-panel">
-                <h3>Register your {account}</h3>
-                <p>Your organization will remain unverified until an authorized administrator verifies it.</p>
-
-                <form onSubmit={registerOrganization}>
-                  <label>Organization name</label>
-                  <input
-                    value={organizationName}
-                    onChange={event => setOrganizationName(event.target.value)}
-                    placeholder="Enter organization name"
-                    required
-                  />
-
-                  <label>Address</label>
-                  <textarea
-                    value={organizationAddress}
-                    onChange={event => setOrganizationAddress(event.target.value)}
-                    placeholder="Enter full address"
-                    required
-                  />
-
-                  <label>City</label>
-                  <input
-                    value={organizationCity}
-                    onChange={event => setOrganizationCity(event.target.value)}
-                    placeholder="Bengaluru"
-                    required
-                  />
-
-                  <label>Phone</label>
-                  <input
-                    value={organizationPhone}
-                    onChange={event => setOrganizationPhone(event.target.value)}
-                    placeholder="Contact number"
-                  />
-
-                  <button className="primary-btn" disabled={busy}>
-                    Submit organization
-                  </button>
-                </form>
-              </div>
-            )}
-
-            {account === 'pharmacy' && (
-              <>
-                <div className="form-panel">
-                  <h3>Add medicine to inventory</h3>
-
-                  {!ownPharmacy && (
-                    <p className="small-note">
-                      Register your pharmacy above first. You can add inventory after registration.
-                    </p>
-                  )}
-
-                  <form onSubmit={addMedicine}>
-                    <label>Medicine name</label>
-                    <input
-                      value={medicineName}
-                      onChange={event => setMedicineName(event.target.value)}
-                      placeholder="Medicine name"
-                      required
-                    />
-
-                    <label>Description</label>
-                    <textarea
-                      value={medicineDescription}
-                      onChange={event => setMedicineDescription(event.target.value)}
-                      placeholder="Optional description"
-                    />
-
-                    <label>Price (₹)</label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      value={medicinePrice}
-                      onChange={event => setMedicinePrice(event.target.value)}
-                      required
-                    />
-
-                    <label>Stock quantity</label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="1"
-                      value={medicineStock}
-                      onChange={event => setMedicineStock(event.target.value)}
-                      required
-                    />
-
-                    <button
-                      className="primary-btn"
-                      disabled={busy || !ownPharmacy}
-                    >
-                      Add medicine
-                    </button>
-                  </form>
-                </div>
-
-                <h3>Your medicine listings</h3>
-                <div className="result-grid">
-                  {myMedicines.map(medicine => (
-                    <article className="result-card" key={medicine.id}>
-                      <h3>{medicine.name}</h3>
-                      <p>Price: {money(medicine.price)}</p>
-                      <p>Stock: {medicine.stock}</p>
-                      <button
-                        className="logout-btn"
-                        disabled={busy}
-                        onClick={() => deleteMedicine(medicine.id)}
-                      >
-                        Delete listing
-                      </button>
-                    </article>
-                  ))}
-                </div>
-
-                {ownPharmacy && myMedicines.length === 0 && (
-                  <div className="empty-state">
-                    Your pharmacy has no medicine listings yet.
-                  </div>
-                )}
-              </>
-            )}
-
-            {account === 'hospital' && (
-              <>
-                <div className="form-panel">
-                  <h3>Add doctor</h3>
-
-                  {!ownHospital && (
-                    <p className="small-note">
-                      Register your hospital above first.
-                    </p>
-                  )}
-
-                  <form onSubmit={addDoctor}>
-                    <label>Doctor name</label>
-                    <input
-                      value={doctorName}
-                      onChange={event => setDoctorName(event.target.value)}
-                      placeholder="Doctor name"
-                      required
-                    />
-
-                    <label>Specialty</label>
-                    <input
-                      value={doctorSpecialty}
-                      onChange={event => setDoctorSpecialty(event.target.value)}
-                      placeholder="Example: General Medicine"
-                      required
-                    />
-
-                    <label>Qualifications</label>
-                    <input
-                      value={doctorQualifications}
-                      onChange={event => setDoctorQualifications(event.target.value)}
-                      placeholder="Qualifications"
-                    />
-
-                    <label>Consultation fee (₹)</label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      value={doctorFee}
-                      onChange={event => setDoctorFee(event.target.value)}
-                      placeholder="Optional"
-                    />
-
-                    <button
-                      className="primary-btn"
-                      disabled={busy || !ownHospital}
-                    >
-                      Add doctor
-                    </button>
-                  </form>
-                </div>
-
-                <h3>Your doctor listings</h3>
-                <div className="result-grid">
-                  {myDoctors.map(doctor => (
-                    <article className="result-card" key={doctor.id}>
-                      <h3>{doctor.name}</h3>
-                      <p>Specialty: {doctor.specialty}</p>
-                      <p>Qualifications: {doctor.qualifications || 'Not provided'}</p>
-                      <p>Fee: {doctor.consultation_fee == null ? 'Not listed' : money(doctor.consultation_fee)}</p>
-                    </article>
-                  ))}
-                </div>
-              </>
-            )}
-
-            <div className="info-panel">
-              <h3>Your registered organizations</h3>
-
-              {myOrganizations.map(org => (
-                <div key={org.id}>
-                  <p><strong>{org.name}</strong> — {org.organization_type}</p>
-                  <p>{org.address}, {org.city}</p>
-                  <p>
-                    Status: {org.verified
-                      ? 'Verified'
-                      : 'Awaiting administrator verification'}
-                  </p>
-                </div>
-              ))}
-
-              {myOrganizations.length === 0 && (
-                <p>No organization has been registered to this account yet.</p>
-              )}
-            </div>
-          </section>
-        )}
-      </main>
-
-      <footer className="footer">
-        HealthSync Hub · College Project Prototype · Information and availability should be confirmed with the provider.
-      </footer>
-    </div>
-  )
+      </section>}
+      {tab === 'Verification' && <section><h2>Record Verification</h2><p className="intro">Look up a server-synchronised record by its client record ID. This checks record availability only; it does not validate an experiment or its conclusions.</p>
+        <div className="panel"><label>Client Record ID<input value={verificationId} onChange={e => setVerificationId(e.target.value)} placeholder="Paste record ID" /></label><button onClick={lookupVerification}>Verify server record</button></div>
+        <p className="small-note">Each saved record also includes a SHA-256 integrity hash. Use “Check integrity” in Records to compare its current contents with the saved hash.</p>
+      </section>}
+    </main>
+    <footer className="app-footer"><p>ChromaScan · Educational Image Colour Analysis</p><p>Measurements are affected by lighting, camera settings and image conditions. Not for medical, chemical or safety decisions.</p></footer>
+  </div>
 }
 
-export default App
+function Stat({ title, value }) { return <div className="dashboard-card"><h3>{title}</h3><div className="dashboard-number">{value}</div></div> }
+function ResultPanel({ analysis: a }) {
+  return <div className="result-card"><h3>Measured Colour</h3><div className="colour-swatch large" style={{ background: a.hex }} /><div className="results-grid">
+    <p><b>RGB</b><br />{a.red}, {a.green}, {a.blue}</p><p><b>HEX</b><br />{a.hex}</p>
+    <p><b>CIELAB</b><br />L* {a.lab.L.toFixed(2)}, a* {a.lab.a.toFixed(2)}, b* {a.lab.b.toFixed(2)}</p>
+    <p><b>Delta E 2000</b><br />{a.deltaE == null ? 'Set a reference first' : a.deltaE}</p>
+    <p><b>Brightness</b><br />{a.brightness} / 255</p><p><b>Sharpness estimate</b><br />{a.sharpness}</p>
+    <p><b>Dimensions</b><br />{a.width} × {a.height}px</p><p><b>File size</b><br />{formatBytes(a.fileSize)}</p>
+  </div><p className="quality-note">{a.quality}</p></div>
+}
+function RecordCard({ record: r, onDelete, onVerify, onSync, onPdf }) {
+  return <article className="record-card"><div className="record-top"><h3>{r.sampleName || 'Image record'}</h3><span className={`status ${r.syncStatus === 'synced' ? 'ok' : 'pending'}`}>{r.syncStatus || 'pending'}</span></div>
+    <div className="colour-swatch" style={{ background: r.hex || r.hex_color || '#eee' }} /><p><b>HEX:</b> {r.hex || r.hex_color} · <b>RGB:</b> {r.red}, {r.green}, {r.blue}</p><p><b>Date:</b> {new Date(r.createdAt || r.date || Date.now()).toLocaleString()}</p><p><b>Quality:</b> {r.quality || r.quality_message || 'Not recorded'}</p><p className="hash-value">{r.hash || 'Legacy record: no stored SHA-256 hash'}</p>
+    <div className="button-row"><button className="secondary-button" onClick={() => onVerify(r)}>Check integrity</button>{r.syncStatus !== 'synced' && <button onClick={() => onSync(r)}>Sync</button>}{r.backendId && <button className="secondary-button" onClick={() => onPdf(r)}>PDF report</button>}<button className="danger-button" onClick={() => onDelete(r.id)}>Delete</button></div>
+  </article>
+}
+function Comparison({ a, b }) {
+  const dist = rgbDistance({ red: a.red, green: a.green, blue: a.blue }, { red: b.red, green: b.green, blue: b.blue })
+  const delta = deltaE2000(a.lab || rgbToLab(a.red, a.green, a.blue), b.lab || rgbToLab(b.red, b.green, b.blue))
+  const similarity = Math.max(0, 100 * (1 - dist / Math.sqrt(3 * 255 ** 2)))
+  return <div className="comparison-result"><div><div className="colour-swatch" style={{ background: a.hex }} /><b>{a.sampleName}</b><small>{a.hex}</small></div><div><div className="colour-swatch" style={{ background: b.hex }} /><b>{b.sampleName}</b><small>{b.hex}</small></div><div className="comparison-metrics"><p>RGB distance: <b>{dist.toFixed(2)}</b></p><p>Delta E 2000: <b>{delta.toFixed(2)}</b></p><p>Educational similarity estimate: <b>{similarity.toFixed(1)}%</b></p></div></div>
+}
