@@ -8,16 +8,13 @@ const RADIUS_METRES = 20000
 function distanceBetween(lat1, lon1, lat2, lon2) {
   const rad = value => value * Math.PI / 180
   const earthRadius = 6371000
-
   const dLat = rad(lat2 - lat1)
   const dLon = rad(lon2 - lon1)
-
   const a =
     Math.sin(dLat / 2) ** 2 +
     Math.cos(rad(lat1)) *
     Math.cos(rad(lat2)) *
     Math.sin(dLon / 2) ** 2
-
   return earthRadius * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
 }
 
@@ -81,13 +78,8 @@ function App() {
 
     async function initialize() {
       const { data, error } = await supabase.auth.getSession()
-
       if (!mounted) return
-
-      if (error) {
-        setError(error.message)
-      }
-
+      if (error) setError(error.message)
       setSession(data.session)
       setLoading(false)
     }
@@ -95,9 +87,7 @@ function App() {
     initialize()
 
     const { data: listener } = supabase.auth.onAuthStateChange(
-      (_event, newSession) => {
-        setSession(newSession)
-      }
+      (_event, newSession) => setSession(newSession)
     )
 
     return () => {
@@ -116,14 +106,11 @@ function App() {
       setAppointments([])
       return
     }
-
     loadProfile()
   }, [session?.user?.id])
 
   useEffect(() => {
-    if (profile) {
-      loadApplicationData()
-    }
+    if (profile) loadApplicationData()
   }, [profile?.id])
 
   async function loadProfile() {
@@ -137,7 +124,6 @@ function App() {
       setError(`Profile: ${error.message}`)
       return
     }
-
     setProfile(data)
   }
 
@@ -151,59 +137,27 @@ function App() {
       medicineResult,
       appointmentResult
     ] = await Promise.all([
-      supabase
-        .from('organizations')
-        .select('*')
-        .eq('verified', true),
-
-      supabase
-        .from('organizations')
-        .select('*')
-        .eq('owner_id', session.user.id),
-
-      supabase
-        .from('doctors')
-        .select('*'),
-
-      supabase
-        .from('medicines')
-        .select('*'),
-
-      supabase
-        .from('appointments')
-        .select('*')
-        .order('appointment_at', { ascending: false })
+      supabase.from('organizations').select('*').eq('verified', true),
+      supabase.from('organizations').select('*').eq('owner_id', session.user.id),
+      supabase.from('doctors').select('*'),
+      supabase.from('medicines').select('*'),
+      supabase.from('appointments').select('*').order('appointment_at', { ascending: false })
     ])
 
-    if (organizationResult.error) {
-      setError(`Organizations: ${organizationResult.error.message}`)
-    } else {
-      setOrganizations(organizationResult.data || [])
-    }
+    if (organizationResult.error) setError(`Organizations: ${organizationResult.error.message}`)
+    else setOrganizations(organizationResult.data || [])
 
-    if (ownOrganizationResult.error) {
-      setError(`Your organization: ${ownOrganizationResult.error.message}`)
-    } else {
-      setMyOrganizations(ownOrganizationResult.data || [])
-    }
+    if (ownOrganizationResult.error) setError(`Your organization: ${ownOrganizationResult.error.message}`)
+    else setMyOrganizations(ownOrganizationResult.data || [])
 
-    if (doctorResult.error) {
-      setError(`Doctors: ${doctorResult.error.message}`)
-    } else {
-      setDoctors(doctorResult.data || [])
-    }
+    if (doctorResult.error) setError(`Doctors: ${doctorResult.error.message}`)
+    else setDoctors(doctorResult.data || [])
 
-    if (medicineResult.error) {
-      setError(`Medicines: ${medicineResult.error.message}`)
-    } else {
-      setMedicines(medicineResult.data || [])
-    }
+    if (medicineResult.error) setError(`Medicines: ${medicineResult.error.message}`)
+    else setMedicines(medicineResult.data || [])
 
-    if (appointmentResult.error) {
-      setError(`Appointments: ${appointmentResult.error.message}`)
-    } else {
-      setAppointments(appointmentResult.data || [])
-    }
+    if (appointmentResult.error) setError(`Appointments: ${appointmentResult.error.message}`)
+    else setAppointments(appointmentResult.data || [])
   }
 
   async function handleAuth(event) {
@@ -217,31 +171,15 @@ function App() {
         const { data, error } = await supabase.auth.signUp({
           email,
           password,
-          options: {
-            data: {
-              full_name: fullName,
-              account_type: accountType
-            }
-          }
+          options: { data: { full_name: fullName, account_type: accountType } }
         })
-
         if (error) throw error
-
-        if (data.session) {
-          setMessage('Account created successfully.')
-        } else {
-          setMessage(
-            'Registration submitted. Check your email if confirmation is required, then log in.'
-          )
-        }
+        setMessage(data.session
+          ? 'Account created successfully.'
+          : 'Registration submitted. Check your email if confirmation is required, then log in.')
       } else {
-        const { error } = await supabase.auth.signInWithPassword({
-          email,
-          password
-        })
-
+        const { error } = await supabase.auth.signInWithPassword({ email, password })
         if (error) throw error
-
         setMessage('Login successful.')
       }
     } catch (err) {
@@ -255,14 +193,12 @@ function App() {
     setBusy(true)
     const { error } = await supabase.auth.signOut()
 
-    if (error) {
-      setError(error.message)
-    } else {
+    if (error) setError(error.message)
+    else {
       setProfile(null)
       setMessage('You have logged out.')
       setActivePage('Dashboard')
     }
-
     setBusy(false)
   }
 
@@ -277,17 +213,15 @@ function App() {
         throw new Error('Only pharmacy and hospital accounts can register an organization.')
       }
 
-      const { error } = await supabase
-        .from('organizations')
-        .insert({
-          owner_id: session.user.id,
-          organization_type: profile.account_type,
-          name: organizationName.trim(),
-          address: organizationAddress.trim(),
-          city: organizationCity.trim(),
-          phone: organizationPhone.trim(),
-          verified: false
-        })
+      const { error } = await supabase.from('organizations').insert({
+        owner_id: session.user.id,
+        organization_type: profile.account_type,
+        name: organizationName.trim(),
+        address: organizationAddress.trim(),
+        city: organizationCity.trim(),
+        phone: organizationPhone.trim(),
+        verified: false
+      })
 
       if (error) throw error
 
@@ -310,28 +244,19 @@ function App() {
     setMessage('')
 
     try {
-      const pharmacy = myOrganizations.find(
-        item => item.organization_type === 'pharmacy'
-      )
-
-      if (!pharmacy) {
-        throw new Error('Register your pharmacy first. Your pharmacy must be registered before adding medicines.')
-      }
-
+      const pharmacy = myOrganizations.find(item => item.organization_type === 'pharmacy')
+      if (!pharmacy) throw new Error('Register your pharmacy first. Your pharmacy must be registered before adding medicines.')
       if (!medicineName.trim() || medicinePrice === '' || medicineStock === '') {
         throw new Error('Enter the medicine name, price and stock.')
       }
 
-      const { error } = await supabase
-        .from('medicines')
-        .insert({
-          organization_id: pharmacy.id,
-          name: medicineName.trim(),
-          description: medicineDescription.trim(),
-          price: Number(medicinePrice),
-          stock: Number(medicineStock)
-        })
-
+      const { error } = await supabase.from('medicines').insert({
+        organization_id: pharmacy.id,
+        name: medicineName.trim(),
+        description: medicineDescription.trim(),
+        price: Number(medicinePrice),
+        stock: Number(medicineStock)
+      })
       if (error) throw error
 
       setMedicineName('')
@@ -349,23 +274,16 @@ function App() {
 
   async function deleteMedicine(id) {
     if (!window.confirm('Delete this medicine listing?')) return
-
     setBusy(true)
     setError('')
     setMessage('')
 
-    const { error } = await supabase
-      .from('medicines')
-      .delete()
-      .eq('id', id)
-
-    if (error) {
-      setError(error.message)
-    } else {
+    const { error } = await supabase.from('medicines').delete().eq('id', id)
+    if (error) setError(error.message)
+    else {
       setMessage('Medicine listing deleted.')
       await loadApplicationData()
     }
-
     setBusy(false)
   }
 
@@ -376,29 +294,20 @@ function App() {
     setMessage('')
 
     try {
-      const hospital = myOrganizations.find(
-        item => item.organization_type === 'hospital'
-      )
-
-      if (!hospital) {
-        throw new Error('Register your hospital first.')
-      }
-
+      const hospital = myOrganizations.find(item => item.organization_type === 'hospital')
+      if (!hospital) throw new Error('Register your hospital first.')
       if (!doctorName.trim() || !doctorSpecialty.trim()) {
         throw new Error('Enter the doctor name and specialty.')
       }
 
-      const { error } = await supabase
-        .from('doctors')
-        .insert({
-          organization_id: hospital.id,
-          name: doctorName.trim(),
-          specialty: doctorSpecialty.trim(),
-          qualifications: doctorQualifications.trim(),
-          consultation_fee: doctorFee === '' ? null : Number(doctorFee),
-          available: true
-        })
-
+      const { error } = await supabase.from('doctors').insert({
+        organization_id: hospital.id,
+        name: doctorName.trim(),
+        specialty: doctorSpecialty.trim(),
+        qualifications: doctorQualifications.trim(),
+        consultation_fee: doctorFee === '' ? null : Number(doctorFee),
+        available: true
+      })
       if (error) throw error
 
       setDoctorName('')
@@ -425,25 +334,19 @@ function App() {
         throw new Error('Select a hospital, doctor and appointment date.')
       }
 
-      const selectedDoctor = doctors.find(
-        doctor => doctor.id === appointmentDoctor
-      )
-
+      const selectedDoctor = doctors.find(doctor => doctor.id === appointmentDoctor)
       if (!selectedDoctor || selectedDoctor.organization_id !== appointmentHospital) {
         throw new Error('Choose a doctor from the selected hospital.')
       }
 
-      const { error } = await supabase
-        .from('appointments')
-        .insert({
-          customer_id: session.user.id,
-          hospital_id: appointmentHospital,
-          doctor_id: appointmentDoctor,
-          appointment_at: new Date(appointmentDate).toISOString(),
-          reason: appointmentReason.trim(),
-          status: 'pending'
-        })
-
+      const { error } = await supabase.from('appointments').insert({
+        customer_id: session.user.id,
+        hospital_id: appointmentHospital,
+        doctor_id: appointmentDoctor,
+        appointment_at: new Date(appointmentDate).toISOString(),
+        reason: appointmentReason.trim(),
+        status: 'pending'
+      })
       if (error) throw error
 
       setAppointmentHospital('')
@@ -464,25 +367,19 @@ function App() {
     setError('')
     setMessage('')
 
-    const { error } = await supabase
-      .from('appointments')
-      .update({ status })
-      .eq('id', id)
+    const { error } = await supabase.from('appointments').update({ status }).eq('id', id)
 
     if (error) {
-      setError(
-        `Could not update appointment. Your current database policies may not allow this action. ${error.message}`
-      )
+      setError(`Could not update appointment. Your current database policies may not allow this action. ${error.message}`)
     } else {
       setMessage(`Appointment ${status}.`)
       await loadApplicationData()
     }
-
     setBusy(false)
   }
 
-  // IMPROVED NEARBY HOSPITAL SEARCH
-  // Tries multiple OpenStreetMap Overpass servers automatically.
+  // NEARBY HOSPITAL SEARCH
+  // Asia Overpass server is tried first because it was tested successfully.
 
   async function findNearbyHospitals() {
     if (!navigator.geolocation) {
@@ -498,7 +395,6 @@ function App() {
       async position => {
         const lat = position.coords.latitude
         const lon = position.coords.longitude
-
         setLocation({ lat, lon })
 
         try {
@@ -513,12 +409,7 @@ function App() {
               name: org.name,
               address: org.address || '',
               city: org.city || '',
-              distance: distanceBetween(
-                lat,
-                lon,
-                Number(org.latitude),
-                Number(org.longitude)
-              ),
+              distance: distanceBetween(lat, lon, Number(org.latitude), Number(org.longitude)),
               source: 'Registered hospital',
               mapUrl: `https://www.google.com/maps/dir/?api=1&destination=${org.latitude},${org.longitude}`
             }))
@@ -531,10 +422,10 @@ function App() {
           let searchError = ''
 
           const endpoints = [
+            'https://ovp.dresel.systems/api-as/interpreter',
             'https://overpass.kumi.systems/api/interpreter',
-            'https://overpass.nchc.org.tw/api/interpreter',
-            'https://overpass.private.coffee/api/interpreter',
-            'https://overpass-api.de/api/interpreter'
+            'https://overpass-api.de/api/interpreter',
+            'https://overpass.nchc.org.tw/api/interpreter'
           ]
 
           const query = `
@@ -548,29 +439,21 @@ function App() {
 
           for (const endpoint of endpoints) {
             const controller = new AbortController()
-            const timeout = setTimeout(
-              () => controller.abort(),
-              25000
-            )
+            const timeout = setTimeout(() => controller.abort(), 25000)
 
             try {
               const response = await fetch(
                 `${endpoint}?data=${encodeURIComponent(query)}`,
                 {
                   method: 'GET',
-                  headers: {
-                    Accept: 'application/json'
-                  },
+                  headers: { Accept: 'application/json' },
                   signal: controller.signal
                 }
               )
 
-              if (!response.ok) {
-                throw new Error(`Server returned HTTP ${response.status}`)
-              }
+              if (!response.ok) throw new Error(`Server returned HTTP ${response.status}`)
 
               const result = await response.json()
-
               if (!Array.isArray(result.elements)) {
                 throw new Error('Invalid hospital data received from server.')
               }
@@ -580,24 +463,13 @@ function App() {
                   const hospitalLat = item.lat ?? item.center?.lat
                   const hospitalLon = item.lon ?? item.center?.lon
 
-                  if (
-                    hospitalLat == null ||
-                    hospitalLon == null
-                  ) {
-                    return null
-                  }
+                  if (hospitalLat == null || hospitalLon == null) return null
 
                   const hospitalDistance = distanceBetween(
-                    lat,
-                    lon,
-                    Number(hospitalLat),
-                    Number(hospitalLon)
+                    lat, lon, Number(hospitalLat), Number(hospitalLon)
                   )
 
-                  if (
-                    !Number.isFinite(hospitalDistance) ||
-                    hospitalDistance > RADIUS_METRES
-                  ) {
+                  if (!Number.isFinite(hospitalDistance) || hospitalDistance > RADIUS_METRES) {
                     return null
                   }
 
@@ -605,11 +477,9 @@ function App() {
 
                   return {
                     id: `osm-${item.type}-${item.id}`,
-                    name:
-                      tags.name ||
-                      tags.operator ||
-                      'Hospital (name not listed)',
+                    name: tags.name || tags.operator || 'Hospital (name not listed)',
                     address: [
+                      tags['addr:full'],
                       tags['addr:street'],
                       tags['addr:suburb'],
                       tags['addr:city']
@@ -625,10 +495,9 @@ function App() {
               searchError = ''
               break
             } catch (err) {
-              searchError =
-                err.name === 'AbortError'
-                  ? 'The hospital server timed out.'
-                  : err.message || 'The hospital server could not be reached.'
+              searchError = err.name === 'AbortError'
+                ? 'The hospital server timed out.'
+                : err.message || 'The hospital server could not be reached.'
             } finally {
               clearTimeout(timeout)
             }
@@ -639,48 +508,31 @@ function App() {
           ;[...databaseHospitals, ...mapHospitals].forEach(hospital => {
             const key = hospital.name.trim().toLowerCase()
             const previous = unique.get(key)
-
-            if (
-              !previous ||
-              hospital.distance < previous.distance
-            ) {
+            if (!previous || hospital.distance < previous.distance) {
               unique.set(key, hospital)
             }
           })
 
-          const results = [...unique.values()]
-            .sort((a, b) => a.distance - b.distance)
-
+          const results = [...unique.values()].sort((a, b) => a.distance - b.distance)
           setNearbyHospitals(results)
 
           if (results.length > 0 && searchError) {
-            setLocationMessage(
-              `Found ${results.length} registered or mapped hospitals. Some map services were unavailable.`
-            )
+            setLocationMessage(`Found ${results.length} hospitals. Some map services were unavailable.`)
           } else if (results.length > 0) {
-            setLocationMessage(
-              `Found ${results.length} hospitals within 20 km. Distances are approximate.`
-            )
+            setLocationMessage(`Found ${results.length} hospitals within 20 km. Distances are approximate.`)
           } else if (searchError) {
-            setLocationMessage(
-              `Hospital search could not connect to the map services. ${searchError} Please try again later.`
-            )
+            setLocationMessage(`Could not connect to map services. ${searchError}`)
           } else {
-            setLocationMessage(
-              'No hospitals were found in OpenStreetMap within 20 km. Try again later.'
-            )
+            setLocationMessage('No hospitals were found in OpenStreetMap within 20 km.')
           }
         } catch (err) {
-          setLocationMessage(
-            `Hospital search failed: ${err.message || 'Unexpected error'}. Please try again.`
-          )
+          setLocationMessage(`Hospital search failed: ${err.message || 'Unexpected error'}.`)
         } finally {
           setLocationLoading(false)
         }
       },
       err => {
         setLocationLoading(false)
-
         setLocationMessage(
           err.code === 1
             ? 'Location permission denied. Allow location access and try again.'
@@ -699,95 +551,66 @@ function App() {
 
   const filteredMedicines = useMemo(() => {
     const search = medicineSearch.trim().toLowerCase()
-
     return medicines
       .filter(medicine => {
         const name = medicine.name || ''
         const description = medicine.description || ''
-
-        return (
-          !search ||
+        return !search ||
           name.toLowerCase().includes(search) ||
           description.toLowerCase().includes(search)
-        )
       })
       .sort((a, b) => Number(a.price) - Number(b.price))
   }, [medicines, medicineSearch])
 
   const filteredDoctors = useMemo(() => {
     const search = doctorSearch.trim().toLowerCase()
-
     return doctors.filter(doctor => {
-      const hospital = organizations.find(
-        org => org.id === doctor.organization_id
-      )
-
-      return (
-        doctor.available &&
-        (!search ||
-          (doctor.name || '').toLowerCase().includes(search) ||
-          (doctor.specialty || '').toLowerCase().includes(search) ||
-          (hospital?.name || '').toLowerCase().includes(search))
+      const hospital = organizations.find(org => org.id === doctor.organization_id)
+      return doctor.available && (
+        !search ||
+        (doctor.name || '').toLowerCase().includes(search) ||
+        (doctor.specialty || '').toLowerCase().includes(search) ||
+        (hospital?.name || '').toLowerCase().includes(search)
       )
     })
   }, [doctors, organizations, doctorSearch])
 
   const filteredHospitals = useMemo(() => {
     const search = hospitalSearch.trim().toLowerCase()
-
     return organizations.filter(org =>
       org.organization_type === 'hospital' &&
-      (!search ||
+      (
+        !search ||
         (org.name || '').toLowerCase().includes(search) ||
         (org.city || '').toLowerCase().includes(search) ||
-        (org.address || '').toLowerCase().includes(search))
+        (org.address || '').toLowerCase().includes(search)
+      )
     )
   }, [organizations, hospitalSearch])
 
-  const ownPharmacy = myOrganizations.find(
-    org => org.organization_type === 'pharmacy'
-  )
-
-  const ownHospital = myOrganizations.find(
-    org => org.organization_type === 'hospital'
-  )
-
-  const myMedicines = medicines.filter(
-    item => item.organization_id === ownPharmacy?.id
-  )
-
-  const myDoctors = doctors.filter(
-    item => item.organization_id === ownHospital?.id
-  )
+  const ownPharmacy = myOrganizations.find(org => org.organization_type === 'pharmacy')
+  const ownHospital = myOrganizations.find(org => org.organization_type === 'hospital')
+  const myMedicines = medicines.filter(item => item.organization_id === ownPharmacy?.id)
+  const myDoctors = doctors.filter(item => item.organization_id === ownHospital?.id)
 
   const availableAppointmentDoctors = doctors.filter(
-    doctor =>
-      doctor.organization_id === appointmentHospital &&
-      doctor.available
+    doctor => doctor.organization_id === appointmentHospital && doctor.available
   )
 
   function organizationForMedicine(medicine) {
-    return organizations.find(
-      org => org.id === medicine.organization_id
-    )
+    return organizations.find(org => org.id === medicine.organization_id)
   }
 
   function organizationForDoctor(doctor) {
-    return organizations.find(
-      org => org.id === doctor.organization_id
-    )
+    return organizations.find(org => org.id === doctor.organization_id)
   }
 
   function organizationForAppointment(appointment) {
-    return organizations.find(
-      org => org.id === appointment.hospital_id
-    )
+    return organizations.find(org => org.id === appointment.hospital_id)
   }
 
   function doctorForAppointment(appointment) {
-    return doctors.find(
-      doctor => doctor.id === appointment.doctor_id
-    )
+    return doctors.find(doctor => doctor.id === appointment.doctor_id)
   }
 
   if (loading) {
@@ -800,51 +623,28 @@ function App() {
         <div className="auth-card">
           <div className="brand-mark">✚</div>
           <h1>HealthSync Hub</h1>
-          <p className="subtitle">
-            Your healthcare discovery and appointment portal.
-          </p>
+          <p className="subtitle">Your healthcare discovery and appointment portal.</p>
 
           <div className="auth-tabs">
-            <button
-              type="button"
-              className={mode === 'login' ? 'active' : ''}
-              onClick={() => {
-                setMode('login')
-                setError('')
-                setMessage('')
-              }}
-            >
-              Login
-            </button>
-            <button
-              type="button"
-              className={mode === 'signup' ? 'active' : ''}
-              onClick={() => {
-                setMode('signup')
-                setError('')
-                setMessage('')
-              }}
-            >
-              Sign up
-            </button>
+            <button type="button" className={mode === 'login' ? 'active' : ''} onClick={() => {
+              setMode('login')
+              setError('')
+              setMessage('')
+            }}>Login</button>
+            <button type="button" className={mode === 'signup' ? 'active' : ''} onClick={() => {
+              setMode('signup')
+              setError('')
+              setMessage('')
+            }}>Sign up</button>
           </div>
 
           <form onSubmit={handleAuth}>
             {mode === 'signup' && (
               <>
                 <label>Full name</label>
-                <input
-                  value={fullName}
-                  onChange={event => setFullName(event.target.value)}
-                  placeholder="Enter your full name"
-                  required
-                />
-
+                <input value={fullName} onChange={event => setFullName(event.target.value)} placeholder="Enter your full name" required />
                 <label>Account type</label>
-                <select
-                  value={accountType}
-                  onChange={event => setAccountType(event.target.value)}
-                >
+                <select value={accountType} onChange={event => setAccountType(event.target.value)}>
                   <option value="customer">Customer</option>
                   <option value="pharmacy">Pharmacy</option>
                   <option value="hospital">Hospital</option>
@@ -853,30 +653,12 @@ function App() {
             )}
 
             <label>Email address</label>
-            <input
-              type="email"
-              value={email}
-              onChange={event => setEmail(event.target.value)}
-              placeholder="Enter your email"
-              required
-            />
-
+            <input type="email" value={email} onChange={event => setEmail(event.target.value)} placeholder="Enter your email" required />
             <label>Password</label>
-            <input
-              type="password"
-              value={password}
-              onChange={event => setPassword(event.target.value)}
-              placeholder="Enter your password"
-              minLength={6}
-              required
-            />
+            <input type="password" value={password} onChange={event => setPassword(event.target.value)} placeholder="Enter your password" minLength={6} required />
 
             <button className="primary-btn" disabled={busy}>
-              {busy
-                ? 'Please wait...'
-                : mode === 'login'
-                  ? 'Login'
-                  : 'Create account'}
+              {busy ? 'Please wait...' : mode === 'login' ? 'Login' : 'Create account'}
             </button>
           </form>
 
@@ -884,8 +666,7 @@ function App() {
           {error && <div className="notice">{error}</div>}
 
           <p className="small-note">
-            HealthSync Hub is a college project prototype. Pharmacy listings
-            and appointment requests depend on database records and verification.
+            HealthSync Hub is a college project prototype. Pharmacy listings and appointment requests depend on database records and verification.
           </p>
         </div>
       </div>
@@ -897,7 +678,8 @@ function App() {
     session.user.user_metadata?.full_name ||
     session.user.email
 
-  const account = profile?.account_type ||
+  const account =
+    profile?.account_type ||
     session.user.user_metadata?.account_type ||
     'customer'
 
@@ -919,40 +701,24 @@ function App() {
           <span className="brand-mark small">✚</span>
           <span>HealthSync Hub</span>
         </div>
-
         <div className="user-area">
           <span>{displayName}</span>
-          <button
-            className="logout-btn"
-            onClick={handleLogout}
-            disabled={busy}
-          >
-            Logout
-          </button>
+          <button className="logout-btn" onClick={handleLogout} disabled={busy}>Logout</button>
         </div>
       </header>
 
       <div className="welcome">
         <h1>Welcome, {displayName}!</h1>
-        <p>
-          Your healthcare discovery and appointment portal.
-          {' '}Account: {account}
-        </p>
+        <p>Your healthcare discovery and appointment portal. Account: {account}</p>
       </div>
 
       <nav className="main-nav">
         {navigation.map(page => (
-          <button
-            key={page}
-            className={activePage === page ? 'selected' : ''}
-            onClick={() => {
-              setActivePage(page)
-              setError('')
-              setMessage('')
-            }}
-          >
-            {page}
-          </button>
+          <button key={page} className={activePage === page ? 'selected' : ''} onClick={() => {
+            setActivePage(page)
+            setError('')
+            setMessage('')
+          }}>{page}</button>
         ))}
       </nav>
 
@@ -970,56 +736,24 @@ function App() {
             <p>Your HealthSync Hub overview.</p>
 
             <div className="feature-grid">
-              <button
-                className="feature-card"
-                onClick={() => setActivePage('Medicine Finder')}
-              >
-                <span>💊</span>
-                <h3>Medicine Finder</h3>
-                <p>Search available medicine listings and compare prices.</p>
+              <button className="feature-card" onClick={() => setActivePage('Medicine Finder')}>
+                <span>💊</span><h3>Medicine Finder</h3><p>Search available medicine listings and compare prices.</p>
               </button>
-
-              <button
-                className="feature-card"
-                onClick={() => setActivePage('Doctor Finder')}
-              >
-                <span>🩺</span>
-                <h3>Doctor Finder</h3>
-                <p>Explore doctors listed by registered hospitals.</p>
+              <button className="feature-card" onClick={() => setActivePage('Doctor Finder')}>
+                <span>🩺</span><h3>Doctor Finder</h3><p>Explore doctors listed by registered hospitals.</p>
               </button>
-
-              <button
-                className="feature-card"
-                onClick={() => setActivePage('Hospital Directory')}
-              >
-                <span>🏥</span>
-                <h3>Hospital Directory</h3>
-                <p>Find verified hospitals in the directory.</p>
+              <button className="feature-card" onClick={() => setActivePage('Hospital Directory')}>
+                <span>🏥</span><h3>Hospital Directory</h3><p>Find verified hospitals in the directory.</p>
               </button>
-
-              <button
-                className="feature-card"
-                onClick={() => setActivePage('Appointments')}
-              >
-                <span>📅</span>
-                <h3>Appointments</h3>
-                <p>Request and view appointment bookings.</p>
+              <button className="feature-card" onClick={() => setActivePage('Appointments')}>
+                <span>📅</span><h3>Appointments</h3><p>Request and view appointment bookings.</p>
               </button>
             </div>
 
             <div className="result-grid">
-              <div className="result-card">
-                <h3>Medicine listings</h3>
-                <p><strong>{medicines.length}</strong> database listings visible to your account.</p>
-              </div>
-              <div className="result-card">
-                <h3>Verified pharmacies</h3>
-                <p><strong>{organizations.filter(o => o.organization_type === 'pharmacy').length}</strong> pharmacies.</p>
-              </div>
-              <div className="result-card">
-                <h3>Verified hospitals</h3>
-                <p><strong>{organizations.filter(o => o.organization_type === 'hospital').length}</strong> hospitals.</p>
-              </div>
+              <div className="result-card"><h3>Medicine listings</h3><p><strong>{medicines.length}</strong> database listings visible to your account.</p></div>
+              <div className="result-card"><h3>Verified pharmacies</h3><p><strong>{organizations.filter(o => o.organization_type === 'pharmacy').length}</strong> pharmacies.</p></div>
+              <div className="result-card"><h3>Verified hospitals</h3><p><strong>{organizations.filter(o => o.organization_type === 'hospital').length}</strong> hospitals.</p></div>
             </div>
           </section>
         )}
@@ -1028,23 +762,12 @@ function App() {
           <section>
             <h2>Medicine Finder</h2>
             <p>Search medicine listings from verified pharmacies. Results depend on the database inventory.</p>
-
-            <input
-              className="search-box"
-              value={medicineSearch}
-              onChange={event => setMedicineSearch(event.target.value)}
-              placeholder="Search medicine by name or description..."
-            />
-
-            <p className="small-note">
-              Results are sorted by listed price, lowest first. Confirm price
-              and stock directly with the pharmacy before visiting.
-            </p>
+            <input className="search-box" value={medicineSearch} onChange={event => setMedicineSearch(event.target.value)} placeholder="Search medicine by name or description..." />
+            <p className="small-note">Results are sorted by listed price, lowest first. Confirm price and stock directly with the pharmacy before visiting.</p>
 
             <div className="result-grid">
               {filteredMedicines.map(medicine => {
                 const pharmacy = organizationForMedicine(medicine)
-
                 return (
                   <article className="result-card" key={medicine.id}>
                     <h3>{medicine.name}</h3>
@@ -1057,12 +780,7 @@ function App() {
                 )
               })}
             </div>
-
-            {filteredMedicines.length === 0 && (
-              <div className="empty-state">
-                No matching medicine listings found. Try another search or check again later.
-              </div>
-            )}
+            {filteredMedicines.length === 0 && <div className="empty-state">No matching medicine listings found. Try another search or check again later.</div>}
           </section>
         )}
 
@@ -1070,32 +788,19 @@ function App() {
           <section>
             <h2>Pharmacy Directory</h2>
             <p>Pharmacies registered and verified in HealthSync Hub.</p>
-
             <div className="result-grid">
-              {organizations
-                .filter(org => org.organization_type === 'pharmacy')
-                .map(pharmacy => (
-                  <article className="result-card" key={pharmacy.id}>
-                    <h3>{pharmacy.name}</h3>
-                    <span className="verified-label">Verified listing</span>
-                    <p>{pharmacy.address || 'Address not provided'}</p>
-                    <p>{pharmacy.city || ''}</p>
-                    <p>{pharmacy.phone || 'Phone not provided'}</p>
-                    <p>
-                      <strong>
-                        {medicines.filter(m => m.organization_id === pharmacy.id).length}
-                      </strong>
-                      {' '}medicine listings
-                    </p>
-                  </article>
-                ))}
+              {organizations.filter(org => org.organization_type === 'pharmacy').map(pharmacy => (
+                <article className="result-card" key={pharmacy.id}>
+                  <h3>{pharmacy.name}</h3>
+                  <span className="verified-label">Verified listing</span>
+                  <p>{pharmacy.address || 'Address not provided'}</p>
+                  <p>{pharmacy.city || ''}</p>
+                  <p>{pharmacy.phone || 'Phone not provided'}</p>
+                  <p><strong>{medicines.filter(m => m.organization_id === pharmacy.id).length}</strong> medicine listings</p>
+                </article>
+              ))}
             </div>
-
-            {organizations.filter(org => org.organization_type === 'pharmacy').length === 0 && (
-              <div className="empty-state">
-                No verified pharmacies are available yet.
-              </div>
-            )}
+            {organizations.filter(org => org.organization_type === 'pharmacy').length === 0 && <div className="empty-state">No verified pharmacies are available yet.</div>}
           </section>
         )}
 
@@ -1103,18 +808,10 @@ function App() {
           <section>
             <h2>Doctor Finder</h2>
             <p>Find doctors listed by verified hospitals.</p>
-
-            <input
-              className="search-box"
-              value={doctorSearch}
-              onChange={event => setDoctorSearch(event.target.value)}
-              placeholder="Search doctor, specialty or hospital..."
-            />
-
+            <input className="search-box" value={doctorSearch} onChange={event => setDoctorSearch(event.target.value)} placeholder="Search doctor, specialty or hospital..." />
             <div className="result-grid">
               {filteredDoctors.map(doctor => {
                 const hospital = organizationForDoctor(doctor)
-
                 return (
                   <article className="result-card" key={doctor.id}>
                     <h3>Dr. {doctor.name}</h3>
@@ -1127,12 +824,7 @@ function App() {
                 )
               })}
             </div>
-
-            {filteredDoctors.length === 0 && (
-              <div className="empty-state">
-                No matching available doctors found.
-              </div>
-            )}
+            {filteredDoctors.length === 0 && <div className="empty-state">No matching available doctors found.</div>}
           </section>
         )}
 
@@ -1140,14 +832,7 @@ function App() {
           <section>
             <h2>Hospital Directory</h2>
             <p>Browse verified hospitals registered on the platform.</p>
-
-            <input
-              className="search-box"
-              value={hospitalSearch}
-              onChange={event => setHospitalSearch(event.target.value)}
-              placeholder="Search hospital or city..."
-            />
-
+            <input className="search-box" value={hospitalSearch} onChange={event => setHospitalSearch(event.target.value)} placeholder="Search hospital or city..." />
             <div className="result-grid">
               {filteredHospitals.map(hospital => (
                 <article className="result-card" key={hospital.id}>
@@ -1157,23 +842,12 @@ function App() {
                   <p>{hospital.city || ''}</p>
                   <p>{hospital.phone || 'Phone not provided'}</p>
                   {hospital.address && (
-                    <a
-                      href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${hospital.name} ${hospital.address} ${hospital.city || ''}`)}`}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      View directions
-                    </a>
+                    <a href={`https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${hospital.name} ${hospital.address} ${hospital.city || ''}`)}`} target="_blank" rel="noreferrer">View directions</a>
                   )}
                 </article>
               ))}
             </div>
-
-            {filteredHospitals.length === 0 && (
-              <div className="empty-state">
-                No verified hospitals match your search.
-              </div>
-            )}
+            {filteredHospitals.length === 0 && <div className="empty-state">No verified hospitals match your search.</div>}
           </section>
         )}
 
@@ -1181,24 +855,14 @@ function App() {
           <section>
             <h2>Nearby Hospitals</h2>
             <p>Find hospitals within 20 km of your current browser location.</p>
-
             <div className="form-panel">
               <h3>Search using your location</h3>
               <p>Your browser will ask for location permission. Your coordinates are used to calculate approximate distances.</p>
-              <button
-                className="primary-btn"
-                onClick={findNearbyHospitals}
-                disabled={locationLoading}
-              >
+              <button className="primary-btn" onClick={findNearbyHospitals} disabled={locationLoading}>
                 {locationLoading ? 'Finding hospitals...' : 'Use my location'}
               </button>
-
               {locationMessage && <p className="small-note">{locationMessage}</p>}
-              {location && (
-                <p className="small-note">
-                  Location acquired: {location.lat.toFixed(5)}, {location.lon.toFixed(5)}
-                </p>
-              )}
+              {location && <p className="small-note">Location acquired: {location.lat.toFixed(5)}, {location.lon.toFixed(5)}</p>}
             </div>
 
             <div className="result-grid">
@@ -1208,11 +872,7 @@ function App() {
                   <p>{hospital.address || hospital.city || 'Address not available'}</p>
                   <p><strong>Distance:</strong> {(hospital.distance / 1000).toFixed(2)} km</p>
                   <p><strong>Source:</strong> {hospital.source}</p>
-                  {hospital.mapUrl && (
-                    <a href={hospital.mapUrl} target="_blank" rel="noreferrer">
-                      View directions
-                    </a>
-                  )}
+                  {hospital.mapUrl && <a href={hospital.mapUrl} target="_blank" rel="noreferrer">View directions</a>}
                 </article>
               ))}
             </div>
@@ -1229,58 +889,31 @@ function App() {
                 <h3>Request an appointment</h3>
                 <form onSubmit={bookAppointment}>
                   <label>Hospital</label>
-                  <select
-                    value={appointmentHospital}
-                    onChange={event => {
-                      setAppointmentHospital(event.target.value)
-                      setAppointmentDoctor('')
-                    }}
-                    required
-                  >
+                  <select value={appointmentHospital} onChange={event => {
+                    setAppointmentHospital(event.target.value)
+                    setAppointmentDoctor('')
+                  }} required>
                     <option value="">Select a hospital</option>
-                    {organizations
-                      .filter(org => org.organization_type === 'hospital')
-                      .map(hospital => (
-                        <option key={hospital.id} value={hospital.id}>
-                          {hospital.name}
-                        </option>
-                      ))}
+                    {organizations.filter(org => org.organization_type === 'hospital').map(hospital => (
+                      <option key={hospital.id} value={hospital.id}>{hospital.name}</option>
+                    ))}
                   </select>
 
                   <label>Doctor</label>
-                  <select
-                    value={appointmentDoctor}
-                    onChange={event => setAppointmentDoctor(event.target.value)}
-                    required
-                    disabled={!appointmentHospital}
-                  >
+                  <select value={appointmentDoctor} onChange={event => setAppointmentDoctor(event.target.value)} required disabled={!appointmentHospital}>
                     <option value="">Select a doctor</option>
                     {availableAppointmentDoctors.map(doctor => (
-                      <option key={doctor.id} value={doctor.id}>
-                        {doctor.name} — {doctor.specialty}
-                      </option>
+                      <option key={doctor.id} value={doctor.id}>{doctor.name} — {doctor.specialty}</option>
                     ))}
                   </select>
 
                   <label>Date and time</label>
-                  <input
-                    type="datetime-local"
-                    value={appointmentDate}
-                    onChange={event => setAppointmentDate(event.target.value)}
-                    min={new Date().toISOString().slice(0, 16)}
-                    required
-                  />
+                  <input type="datetime-local" value={appointmentDate} onChange={event => setAppointmentDate(event.target.value)} min={new Date().toISOString().slice(0, 16)} required />
 
                   <label>Reason for appointment</label>
-                  <textarea
-                    value={appointmentReason}
-                    onChange={event => setAppointmentReason(event.target.value)}
-                    placeholder="Briefly describe the reason for your appointment"
-                  />
+                  <textarea value={appointmentReason} onChange={event => setAppointmentReason(event.target.value)} placeholder="Briefly describe the reason for your appointment" />
 
-                  <button className="primary-btn" disabled={busy}>
-                    {busy ? 'Submitting...' : 'Request appointment'}
-                  </button>
+                  <button className="primary-btn" disabled={busy}>{busy ? 'Submitting...' : 'Request appointment'}</button>
                 </form>
               </div>
             )}
@@ -1290,7 +923,6 @@ function App() {
               {appointments.map(appointment => {
                 const hospital = organizationForAppointment(appointment)
                 const doctor = doctorForAppointment(appointment)
-
                 return (
                   <article className="result-card" key={appointment.id}>
                     <h3>{hospital?.name || 'Hospital appointment'}</h3>
@@ -1303,32 +935,15 @@ function App() {
                       myOrganizations.some(org => org.id === appointment.hospital_id) &&
                       appointment.status === 'pending' && (
                         <div>
-                          <button
-                            className="primary-btn"
-                            disabled={busy}
-                            onClick={() => updateAppointmentStatus(appointment.id, 'accepted')}
-                          >
-                            Accept
-                          </button>
-                          <button
-                            className="logout-btn"
-                            disabled={busy}
-                            onClick={() => updateAppointmentStatus(appointment.id, 'rejected')}
-                          >
-                            Reject
-                          </button>
+                          <button className="primary-btn" disabled={busy} onClick={() => updateAppointmentStatus(appointment.id, 'accepted')}>Accept</button>
+                          <button className="logout-btn" disabled={busy} onClick={() => updateAppointmentStatus(appointment.id, 'rejected')}>Reject</button>
                         </div>
                       )}
                   </article>
                 )
               })}
             </div>
-
-            {appointments.length === 0 && (
-              <div className="empty-state">
-                No appointment records are available to this account.
-              </div>
-            )}
+            {appointments.length === 0 && <div className="empty-state">No appointment records are available to this account.</div>}
           </section>
         )}
 
@@ -1348,42 +963,16 @@ function App() {
               <div className="form-panel">
                 <h3>Register your {account}</h3>
                 <p>Your organization will remain unverified until an authorized administrator verifies it.</p>
-
                 <form onSubmit={registerOrganization}>
                   <label>Organization name</label>
-                  <input
-                    value={organizationName}
-                    onChange={event => setOrganizationName(event.target.value)}
-                    placeholder="Enter organization name"
-                    required
-                  />
-
+                  <input value={organizationName} onChange={event => setOrganizationName(event.target.value)} placeholder="Enter organization name" required />
                   <label>Address</label>
-                  <textarea
-                    value={organizationAddress}
-                    onChange={event => setOrganizationAddress(event.target.value)}
-                    placeholder="Enter full address"
-                    required
-                  />
-
+                  <textarea value={organizationAddress} onChange={event => setOrganizationAddress(event.target.value)} placeholder="Enter full address" required />
                   <label>City</label>
-                  <input
-                    value={organizationCity}
-                    onChange={event => setOrganizationCity(event.target.value)}
-                    placeholder="Bengaluru"
-                    required
-                  />
-
+                  <input value={organizationCity} onChange={event => setOrganizationCity(event.target.value)} placeholder="Bengaluru" required />
                   <label>Phone</label>
-                  <input
-                    value={organizationPhone}
-                    onChange={event => setOrganizationPhone(event.target.value)}
-                    placeholder="Contact number"
-                  />
-
-                  <button className="primary-btn" disabled={busy}>
-                    Submit organization
-                  </button>
+                  <input value={organizationPhone} onChange={event => setOrganizationPhone(event.target.value)} placeholder="Contact number" />
+                  <button className="primary-btn" disabled={busy}>Submit organization</button>
                 </form>
               </div>
             )}
@@ -1392,55 +981,17 @@ function App() {
               <>
                 <div className="form-panel">
                   <h3>Add medicine to inventory</h3>
-
-                  {!ownPharmacy && (
-                    <p className="small-note">
-                      Register your pharmacy above first. You can add inventory after registration.
-                    </p>
-                  )}
-
+                  {!ownPharmacy && <p className="small-note">Register your pharmacy above first. You can add inventory after registration.</p>}
                   <form onSubmit={addMedicine}>
                     <label>Medicine name</label>
-                    <input
-                      value={medicineName}
-                      onChange={event => setMedicineName(event.target.value)}
-                      placeholder="Medicine name"
-                      required
-                    />
-
+                    <input value={medicineName} onChange={event => setMedicineName(event.target.value)} placeholder="Medicine name" required />
                     <label>Description</label>
-                    <textarea
-                      value={medicineDescription}
-                      onChange={event => setMedicineDescription(event.target.value)}
-                      placeholder="Optional description"
-                    />
-
+                    <textarea value={medicineDescription} onChange={event => setMedicineDescription(event.target.value)} placeholder="Optional description" />
                     <label>Price (₹)</label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      value={medicinePrice}
-                      onChange={event => setMedicinePrice(event.target.value)}
-                      required
-                    />
-
+                    <input type="number" min="0" step="0.01" value={medicinePrice} onChange={event => setMedicinePrice(event.target.value)} required />
                     <label>Stock quantity</label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="1"
-                      value={medicineStock}
-                      onChange={event => setMedicineStock(event.target.value)}
-                      required
-                    />
-
-                    <button
-                      className="primary-btn"
-                      disabled={busy || !ownPharmacy}
-                    >
-                      Add medicine
-                    </button>
+                    <input type="number" min="0" step="1" value={medicineStock} onChange={event => setMedicineStock(event.target.value)} required />
+                    <button className="primary-btn" disabled={busy || !ownPharmacy}>Add medicine</button>
                   </form>
                 </div>
 
@@ -1451,22 +1002,11 @@ function App() {
                       <h3>{medicine.name}</h3>
                       <p>Price: {money(medicine.price)}</p>
                       <p>Stock: {medicine.stock}</p>
-                      <button
-                        className="logout-btn"
-                        disabled={busy}
-                        onClick={() => deleteMedicine(medicine.id)}
-                      >
-                        Delete listing
-                      </button>
+                      <button className="logout-btn" disabled={busy} onClick={() => deleteMedicine(medicine.id)}>Delete listing</button>
                     </article>
                   ))}
                 </div>
-
-                {ownPharmacy && myMedicines.length === 0 && (
-                  <div className="empty-state">
-                    Your pharmacy has no medicine listings yet.
-                  </div>
-                )}
+                {ownPharmacy && myMedicines.length === 0 && <div className="empty-state">Your pharmacy has no medicine listings yet.</div>}
               </>
             )}
 
@@ -1474,53 +1014,17 @@ function App() {
               <>
                 <div className="form-panel">
                   <h3>Add doctor</h3>
-
-                  {!ownHospital && (
-                    <p className="small-note">
-                      Register your hospital above first.
-                    </p>
-                  )}
-
+                  {!ownHospital && <p className="small-note">Register your hospital above first.</p>}
                   <form onSubmit={addDoctor}>
                     <label>Doctor name</label>
-                    <input
-                      value={doctorName}
-                      onChange={event => setDoctorName(event.target.value)}
-                      placeholder="Doctor name"
-                      required
-                    />
-
+                    <input value={doctorName} onChange={event => setDoctorName(event.target.value)} placeholder="Doctor name" required />
                     <label>Specialty</label>
-                    <input
-                      value={doctorSpecialty}
-                      onChange={event => setDoctorSpecialty(event.target.value)}
-                      placeholder="Example: General Medicine"
-                      required
-                    />
-
+                    <input value={doctorSpecialty} onChange={event => setDoctorSpecialty(event.target.value)} placeholder="Example: General Medicine" required />
                     <label>Qualifications</label>
-                    <input
-                      value={doctorQualifications}
-                      onChange={event => setDoctorQualifications(event.target.value)}
-                      placeholder="Qualifications"
-                    />
-
+                    <input value={doctorQualifications} onChange={event => setDoctorQualifications(event.target.value)} placeholder="Qualifications" />
                     <label>Consultation fee (₹)</label>
-                    <input
-                      type="number"
-                      min="0"
-                      step="0.01"
-                      value={doctorFee}
-                      onChange={event => setDoctorFee(event.target.value)}
-                      placeholder="Optional"
-                    />
-
-                    <button
-                      className="primary-btn"
-                      disabled={busy || !ownHospital}
-                    >
-                      Add doctor
-                    </button>
+                    <input type="number" min="0" step="0.01" value={doctorFee} onChange={event => setDoctorFee(event.target.value)} placeholder="Optional" />
+                    <button className="primary-btn" disabled={busy || !ownHospital}>Add doctor</button>
                   </form>
                 </div>
 
@@ -1540,22 +1044,14 @@ function App() {
 
             <div className="info-panel">
               <h3>Your registered organizations</h3>
-
               {myOrganizations.map(org => (
                 <div key={org.id}>
                   <p><strong>{org.name}</strong> — {org.organization_type}</p>
                   <p>{org.address}, {org.city}</p>
-                  <p>
-                    Status: {org.verified
-                      ? 'Verified'
-                      : 'Awaiting administrator verification'}
-                  </p>
+                  <p>Status: {org.verified ? 'Verified' : 'Awaiting administrator verification'}</p>
                 </div>
               ))}
-
-              {myOrganizations.length === 0 && (
-                <p>No organization has been registered to this account yet.</p>
-              )}
+              {myOrganizations.length === 0 && <p>No organization has been registered to this account yet.</p>}
             </div>
           </section>
         )}
