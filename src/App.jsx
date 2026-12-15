@@ -1,3 +1,4 @@
+
 import { useEffect, useMemo, useState } from 'react'
 import { supabase } from './supabase'
 import './App.css'
@@ -480,6 +481,9 @@ function App() {
     setBusy(false)
   }
 
+  // IMPROVED NEARBY HOSPITAL SEARCH
+  // Tries multiple OpenStreetMap Overpass servers automatically.
+
   async function findNearbyHospitals() {
     if (!navigator.geolocation) {
       setLocationMessage('Geolocation is not supported by this browser.')
@@ -497,151 +501,192 @@ function App() {
 
         setLocation({ lat, lon })
 
-        const databaseHospitals = organizations
-          .filter(org =>
-            org.organization_type === 'hospital' &&
-            org.latitude != null &&
-            org.longitude != null
-          )
-          .map(org => ({
-            id: org.id,
-            name: org.name,
-            address: org.address || '',
-            city: org.city || '',
-            distance: distanceBetween(
-              lat,
-              lon,
-              Number(org.latitude),
-              Number(org.longitude)
-            ),
-            source: 'Registered hospital'
-          }))
-          .filter(hospital => hospital.distance <= RADIUS_METRES)
+        try {
+          const databaseHospitals = organizations
+            .filter(org =>
+              org.organization_type === 'hospital' &&
+              org.latitude != null &&
+              org.longitude != null
+            )
+            .map(org => ({
+              id: org.id,
+              name: org.name,
+              address: org.address || '',
+              city: org.city || '',
+              distance: distanceBetween(
+                lat,
+                lon,
+                Number(org.latitude),
+                Number(org.longitude)
+              ),
+              source: 'Registered hospital',
+              mapUrl: `https://www.google.com/maps/dir/?api=1&destination=${org.latitude},${org.longitude}`
+            }))
+            .filter(hospital =>
+              Number.isFinite(hospital.distance) &&
+              hospital.distance <= RADIUS_METRES
+            )
 
-        let mapHospitals = []
-        let searchError = ''
+          let mapHospitals = []
+          let searchError = ''
 
-        const endpoints = [
-          'https://overpass.private.coffee/api/interpreter',
-          'https://overpass-api.de/api/interpreter'
-        ]
+          const endpoints = [
+            'https://overpass.kumi.systems/api/interpreter',
+            'https://overpass.nchc.org.tw/api/interpreter',
+            'https://overpass.private.coffee/api/interpreter',
+            'https://overpass-api.de/api/interpreter'
+          ]
 
-        const query = `
-          [out:json][timeout:25];
-          (
-            nwr["amenity"="hospital"](around:${RADIUS_METRES},${lat},${lon});
-            nwr["healthcare"="hospital"](around:${RADIUS_METRES},${lat},${lon});
-          );
-          out center tags;
-        `
+          const query = `
+            [out:json][timeout:25];
+            (
+              nwr["amenity"="hospital"](around:${RADIUS_METRES},${lat},${lon});
+              nwr["healthcare"="hospital"](around:${RADIUS_METRES},${lat},${lon});
+            );
+            out center tags;
+          `
 
-        for (const endpoint of endpoints) {
-          try {
+          for (const endpoint of endpoints) {
             const controller = new AbortController()
-            const timeout = setTimeout(() => controller.abort(), 30000)
+            const timeout = setTimeout(
+              () => controller.abort(),
+              25000
+            )
 
-            let response
             try {
-              response = await fetch(endpoint, {
-                method: 'POST',
-                body: query,
-                signal: controller.signal
-              })
+              const response = await fetch(
+                `${endpoint}?data=${encodeURIComponent(query)}`,
+                {
+                  method: 'GET',
+                  headers: {
+                    Accept: 'application/json'
+                  },
+                  signal: controller.signal
+                }
+              )
+
+              if (!response.ok) {
+                throw new Error(`Server returned HTTP ${response.status}`)
+              }
+
+              const result = await response.json()
+
+              if (!Array.isArray(result.elements)) {
+                throw new Error('Invalid hospital data received from server.')
+              }
+
+              mapHospitals = result.elements
+                .map(item => {
+                  const hospitalLat = item.lat ?? item.center?.lat
+                  const hospitalLon = item.lon ?? item.center?.lon
+
+                  if (
+                    hospitalLat == null ||
+                    hospitalLon == null
+                  ) {
+                    return null
+                  }
+
+                  const hospitalDistance = distanceBetween(
+                    lat,
+                    lon,
+                    Number(hospitalLat),
+                    Number(hospitalLon)
+                  )
+
+                  if (
+                    !Number.isFinite(hospitalDistance) ||
+                    hospitalDistance > RADIUS_METRES
+                  ) {
+                    return null
+                  }
+
+                  const tags = item.tags || {}
+
+                  return {
+                    id: `osm-${item.type}-${item.id}`,
+                    name:
+                      tags.name ||
+                      tags.operator ||
+                      'Hospital (name not listed)',
+                    address: [
+                      tags['addr:street'],
+                      tags['addr:suburb'],
+                      tags['addr:city']
+                    ].filter(Boolean).join(', '),
+                    city: tags['addr:city'] || '',
+                    distance: hospitalDistance,
+                    source: 'OpenStreetMap',
+                    mapUrl: `https://www.google.com/maps/dir/?api=1&destination=${hospitalLat},${hospitalLon}`
+                  }
+                })
+                .filter(Boolean)
+
+              searchError = ''
+              break
+            } catch (err) {
+              searchError =
+                err.name === 'AbortError'
+                  ? 'The hospital server timed out.'
+                  : err.message || 'The hospital server could not be reached.'
             } finally {
               clearTimeout(timeout)
             }
+          }
 
-            if (!response.ok) {
-              throw new Error(`Server returned ${response.status}`)
+          const unique = new Map()
+
+          ;[...databaseHospitals, ...mapHospitals].forEach(hospital => {
+            const key = hospital.name.trim().toLowerCase()
+            const previous = unique.get(key)
+
+            if (
+              !previous ||
+              hospital.distance < previous.distance
+            ) {
+              unique.set(key, hospital)
             }
+          })
 
-            const result = await response.json()
+          const results = [...unique.values()]
+            .sort((a, b) => a.distance - b.distance)
 
-            mapHospitals = (result.elements || [])
-              .map(item => {
-                const hospitalLat = item.lat ?? item.center?.lat
-                const hospitalLon = item.lon ?? item.center?.lon
+          setNearbyHospitals(results)
 
-                if (hospitalLat == null || hospitalLon == null) {
-                  return null
-                }
-
-                const hospitalDistance = distanceBetween(
-                  lat,
-                  lon,
-                  Number(hospitalLat),
-                  Number(hospitalLon)
-                )
-
-                if (hospitalDistance > RADIUS_METRES) {
-                  return null
-                }
-
-                const tags = item.tags || {}
-
-                return {
-                  id: `osm-${item.type}-${item.id}`,
-                  name: tags.name || tags.operator || 'Hospital (name not listed)',
-                  address: [
-                    tags['addr:street'],
-                    tags['addr:suburb'],
-                    tags['addr:city']
-                  ].filter(Boolean).join(', '),
-                  city: tags['addr:city'] || '',
-                  distance: hospitalDistance,
-                  source: 'OpenStreetMap',
-                  mapUrl: `https://www.google.com/maps/dir/?api=1&destination=${hospitalLat},${hospitalLon}`
-                }
-              })
-              .filter(Boolean)
-
-            searchError = ''
-            break
-          } catch (err) {
-            searchError = err.name === 'AbortError'
-              ? 'Hospital search timed out.'
-              : err.message || 'Hospital search failed.'
+          if (results.length > 0 && searchError) {
+            setLocationMessage(
+              `Found ${results.length} registered or mapped hospitals. Some map services were unavailable.`
+            )
+          } else if (results.length > 0) {
+            setLocationMessage(
+              `Found ${results.length} hospitals within 20 km. Distances are approximate.`
+            )
+          } else if (searchError) {
+            setLocationMessage(
+              `Hospital search could not connect to the map services. ${searchError} Please try again later.`
+            )
+          } else {
+            setLocationMessage(
+              'No hospitals were found in OpenStreetMap within 20 km. Try again later.'
+            )
           }
-        }
-
-        const unique = new Map()
-
-        ;[...databaseHospitals, ...mapHospitals].forEach(hospital => {
-          const key = hospital.name.toLowerCase()
-          const previous = unique.get(key)
-
-          if (!previous || hospital.distance < previous.distance) {
-            unique.set(key, hospital)
-          }
-        })
-
-        const results = [...unique.values()]
-          .filter(hospital => hospital.distance <= RADIUS_METRES)
-          .sort((a, b) => a.distance - b.distance)
-
-        setNearbyHospitals(results)
-        setLocationLoading(false)
-
-        if (results.length > 0) {
+        } catch (err) {
           setLocationMessage(
-            `Found ${results.length} hospitals within 20 km. Distances are approximate.`
+            `Hospital search failed: ${err.message || 'Unexpected error'}. Please try again.`
           )
-        } else if (searchError) {
-          setLocationMessage(
-            `Hospital search failed: ${searchError}. Please try again later.`
-          )
-        } else {
-          setLocationMessage(
-            'No hospitals were found in OpenStreetMap within 20 km. Try again later.'
-          )
+        } finally {
+          setLocationLoading(false)
         }
       },
       err => {
         setLocationLoading(false)
+
         setLocationMessage(
           err.code === 1
             ? 'Location permission denied. Allow location access and try again.'
-            : 'Unable to get your location. Please try again.'
+            : err.code === 3
+              ? 'Getting your location timed out. Please try again.'
+              : 'Unable to get your location. Please try again.'
         )
       },
       {
@@ -1165,7 +1210,7 @@ function App() {
                   <p><strong>Source:</strong> {hospital.source}</p>
                   {hospital.mapUrl && (
                     <a href={hospital.mapUrl} target="_blank" rel="noreferrer">
-                      View on OpenStreetMap
+                      View directions
                     </a>
                   )}
                 </article>
