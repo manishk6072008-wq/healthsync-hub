@@ -4,4 +4,5 @@
 
 [build.environment]
   VITE_SUPABASE_URL = "https://uaeqsvtdjwhvwjxhiqij.supabase.co"
-  VITE_SUPABASE_ANON_KEY = "PASTE_YOUR_EXISTING_PUBLISHABLE_KEY_HERE"
+  VITE_SUPABASE_ANON_KEY = "sb_publishable_..."
+ 
